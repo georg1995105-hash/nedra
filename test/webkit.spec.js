@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { createState } from '../src/core/game.js';
+import { createState, MAX_LEVEL } from '../src/core/game.js';
 import { SAVE_KEY, decodeSave, encodeSave } from '../src/core/save.js';
 
 test('WebKit portrait touch drives the drill, sells ore and restores progress', async ({ page }) => {
@@ -39,7 +39,7 @@ test('WebKit portrait touch drives the drill, sells ore and restores progress', 
   await expect(page.getByRole('heading', { name: 'Рейс закрыт' })).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Мастерская' }).tap();
   await page.locator('[data-focus="drill"]').tap();
-  await expect(page.getByText('Бур · Ур. 2/20', { exact: true })).toBeVisible();
+  await expect(page.getByText(`Бур · Ур. 2/${MAX_LEVEL}`, { exact: true })).toBeVisible();
 
   const saved = decodeSave(await page.evaluate(key => localStorage.getItem(key), SAVE_KEY));
   expect(saved.upgrades.drill).toBe(2);
