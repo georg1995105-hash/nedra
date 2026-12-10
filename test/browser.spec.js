@@ -79,36 +79,53 @@ async function sellAndUpgrade(page) {
   await expect(page.locator('#cargo')).toHaveAttribute('aria-valuenow', '0');
 }
 
+function driveTile(game, x, y) {
+  const before = { x: game.state.x, y: game.state.y };
+  game.tick(.001, { x, y });
+  while (game.step) game.tick(.2);
+  return before.x !== game.state.x || before.y !== game.state.y;
+}
+
 function deepWorld() {
   const game = createGame(createState(42));
   const state = game.state;
   const row = 143;
-  function move(x, y) {
-    const before = { x: state.x, y: state.y };
-    game.tick(.001, { x, y });
-    while (game.step) game.tick(.2);
-    return before.x !== state.x || before.y !== state.y;
-  }
   for (let trip = 0; trip < 60; trip++) {
     const ring = Math.floor(trip / 3) % 31 + 1;
     const x = trip % 3 === 0 ? HUB_X : Math.max(0, Math.min(WIDTH - 1, HUB_X + ring * (trip % 3 === 1 ? -1 : 1)));
     while (state.x !== x) {
-      if (!move(Math.sign(x - state.x), 0)) throw new Error('Surface crossing blocked');
+      if (!driveTile(game, Math.sign(x - state.x), 0)) throw new Error('Surface crossing blocked');
     }
     while (state.y < HEIGHT - 1 && game.cargoCount < game.stats.capacity) {
       const rock = ROCKS[tileAt(state, state.x, state.y + 1).rock];
       const safety = (state.y + 1) * game.energyCost(ROCKS.air) + 1;
-      if (state.energy < game.energyCost(rock) + safety || !move(0, 1)) break;
+      if (state.energy < game.energyCost(rock) + safety || !driveTile(game, 0, 1)) break;
       if (state.y === row && game.stats.energy >= 600 && game.stats.hull >= 150) return state;
     }
     while (state.y > 0) {
-      if (!move(0, -1)) throw new Error('Return path blocked');
+      if (!driveTile(game, 0, -1)) throw new Error('Return path blocked');
     }
     game.sell();
     for (const id of ['drill', 'battery', 'cargo', 'motor', 'scanner']) game.buy(id);
     game.drainEvents();
   }
   throw new Error('Screenshot route did not reach the Crystal Shield');
+}
+
+function caveWorld() {
+  const game = createGame(deepWorld());
+  const { state } = game;
+  const natural = createState(state.seed);
+  for (let step = 0; step < 4; step++) {
+    if (!driveTile(game, 0, -1)) throw new Error('Cave approach blocked');
+  }
+  if (tileAt(natural, state.x, state.y).rock !== 'air') throw new Error('Cave entrance was not generated');
+  for (let step = 0; step < 4; step++) {
+    if (tileAt(natural, state.x - 1, state.y).rock !== 'air' || !driveTile(game, -1, 0)) {
+      throw new Error('Natural cavern passage blocked');
+    }
+  }
+  return state;
 }
 
 function watchErrors(page) {
@@ -181,11 +198,14 @@ test('desktop expedition, pause, recovery and landscape gameplay captures', asyn
 
   const deep = await browser.newPage({ viewport: { width: 1280, height: 720 }, locale: 'ru-RU' });
   try {
-    const state = deepWorld();
+    const state = caveWorld();
     await setSave(deep, state, { quality: 'high' });
     await start(deep);
     expect(await readDepth(deep)).toBe(state.y * METERS_PER_TILE);
     await expect(deep.locator('#region')).toHaveText('Кристаллический щит');
+    await deep.keyboard.press('ArrowLeft');
+    await expect.poll(async () => (await readSave(deep))?.x).toBe(state.x - 1);
+    expect((await readSave(deep)).hull).toBe(state.hull);
     await shot(deep, 'landscape-04-crystal-shield');
   } finally { await deep.close(); }
 });
@@ -212,12 +232,16 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
     await expect(page.locator('#region')).toHaveText('Гранитный пояс');
     await shot(page, 'portrait-03-granite-belt', 'device');
 
+    const cave = caveWorld();
     await page.evaluate(({ key, snapshot }) => localStorage.setItem(key, snapshot), {
-      key: SAVE_KEY, snapshot: encodeSave(deepWorld()),
+      key: SAVE_KEY, snapshot: encodeSave(cave),
     });
     await page.reload();
     await page.locator('#start').tap();
     await expect(page.locator('#region')).toHaveText('Кристаллический щит');
+    await page.locator('.drive-left').tap();
+    await expect.poll(async () => (await readSave(page))?.x).toBe(cave.x - 1);
+    expect((await readSave(page)).hull).toBe(cave.hull);
     await shot(page, 'portrait-04-crystal-shield', 'device');
 
     for (const [width, height] of [[320, 568], [360, 640], [390, 844], [844, 390], [768, 1024]]) {
