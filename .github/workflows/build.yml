@@ -45,7 +45,7 @@ jobs:
           unzip -Z -1 artifacts/nedra-1.0.0.zip | grep -Fx index.html
           (cd media && zip -q -r ../artifacts/nedra-1.0.0-publisher.zip icon.png cover-ru.jpg cover-en.jpg screenshots)
           zip -q artifacts/nedra-1.0.0-publisher.zip README.md docs/*.md
-          sha256sum artifacts/*.zip > artifacts/SHA256SUMS.txt
+          (cd artifacts && sha256sum *.zip > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: nedra-1.0.0
