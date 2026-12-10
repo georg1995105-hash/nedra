@@ -1,4 +1,4 @@
-# НЕДРА 1.0.0 · Материалы для витрины
+# НЕДРА 1.1.0 · Материалы для витрины
 
 ## Русский
 
@@ -14,11 +14,11 @@
 
 На поверхности продай добычу и выбери улучшение. Бур открывает более твёрдые породы, двигатель ускоряет путь, аккумулятор увеличивает дальность, хранилище вмещает больше груза, а сканер помогает искать жилы.
 
-Открывай новые геологические слои, пополняй коллекцию минералов и получай достижения. Можно выйти на короткий выезд или проложить маршрут в самые глубокие недра.
+Открой 12 геологических слоёв до глубины 2400 м, собери 15 минералов и развивай пять веток техники до 32-го ранга. Исследуй 12 уникальных геологических образцов в дальних секторах и получай постоянную надбавку к продаже руды. Бери контракты на разведку и поставки, ищи богатые жилы и наблюдай, как улучшается твоя машина. Можно выйти на короткий выезд или проложить маршрут в самые глубокие недра.
 
 **Как играть**
 
-Отклони джойстик пальцем или мышью либо используй стрелки и WASD. Направь бур в породу, чтобы пройти через неё. Для возврата открой «Подъём», на поверхности выбери «Сдать груз» и улучши технику в мастерской.
+Нажимай кнопки направления пальцем или мышью либо используй стрелки и WASD. Направь бур в породу, чтобы пройти через неё. Для возврата открой «Подъём», на поверхности выбери «Сдать груз» и улучши технику в мастерской.
 
 ## English
 
@@ -34,11 +34,11 @@ Every route underground has a cost. Guide your drilling rig through rock and cav
 
 Sell your haul on the surface and pick your next upgrade. A stronger drill opens tougher rock, a better motor cuts travel time, a bigger battery extends your range, a larger hold carries more ore, and a scanner helps you find veins.
 
-Explore new geological layers, build your mineral collection and earn achievements. Take the rig out for a quick run or carve a route into the deepest layers.
+Explore 12 geological layers down to 2,400 m, collect 15 minerals and upgrade five equipment categories to rank 32. Recover 12 unique geological samples from remote sectors and earn permanent ore-sale bonuses. Accept optional survey and delivery contracts, seek rich veins and watch your rig evolve. Take the rig out for a quick run or carve a route into the deepest layers.
 
 **How to play**
 
-Drag the joystick with touch or mouse, or use the arrow keys or WASD. Steer into rock to drill through it. Open Return to climb, then use Sell haul and upgrade your rig at the workshop.
+Press the direction buttons with touch or mouse, or use the arrow keys or WASD. Steer into rock to drill through it. Open Return to climb, then use Sell haul and upgrade your rig at the workshop.
 
 ## Возрастная классификация
 
