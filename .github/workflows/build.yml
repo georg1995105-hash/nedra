@@ -1,0 +1,52 @@
+name: Build and verify NEDRA
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nedra-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run test:browser
+      - name: Save browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nedra-browser-evidence
+          path: |
+            test-results/
+            playwright-report/
+            media/screenshots/
+          if-no-files-found: warn
+      - name: Package
+        run: |
+          mkdir -p artifacts
+          (cd dist && zip -q -r ../artifacts/nedra-1.0.0.zip .)
+          unzip -t artifacts/nedra-1.0.0.zip
+          unzip -Z -1 artifacts/nedra-1.0.0.zip | grep -Fx index.html
+          (cd media && zip -q -r ../artifacts/nedra-1.0.0-publisher.zip icon.png cover-ru.jpg cover-en.jpg screenshots)
+          zip -q artifacts/nedra-1.0.0-publisher.zip README.md docs/*.md
+          sha256sum artifacts/*.zip > artifacts/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nedra-1.0.0
+          path: artifacts/

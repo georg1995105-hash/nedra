@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru" translate="no">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141718">
+  <title>НЕДРА · NEDRA</title>
+  <link rel="icon" href="./assets/emblem.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+  <main id="app">
+    <section id="title-screen" class="title-screen" aria-labelledby="title-heading">
+      <header class="title-bar"><img src="./assets/emblem.svg" alt="" width="42" height="42"><span data-t="brandLine">ГЕОЛОГОРАЗВЕДОЧНАЯ СТАНЦИЯ</span><button type="button" class="text-button" id="language-title">EN</button></header>
+      <div class="title-copy">
+        <p class="eyebrow" data-t="titleStation">СЕВЕРНЫЙ ХРЕБЕТ / УЧАСТОК 07</p>
+        <h1 id="title-heading">НЕДРА<span>.</span></h1>
+        <p class="tagline" data-t="tagline">Спустись ниже. Привези то, ради чего стоило рисковать.</p>
+        <button type="button" class="primary start" id="start" data-t="start">Начать экспедицию</button>
+      </div>
+      <footer class="title-footer"><span data-t="titleFoot">ДОБЫЧА · РАЗВЕДКА · ЭКСПЕДИЦИЯ</span><span>v1.0.0</span></footer>
+    </section>
+    <section id="field" class="field" aria-label="НЕДРА" hidden>
+      <canvas id="mine" aria-hidden="true"></canvas>
+      <header class="telemetry">
+        <button type="button" id="pause" class="icon-button site-mark" data-label="pause"><img src="./assets/emblem.svg" width="31" height="31" alt=""><span data-t="brand">НЕДРА</span><small aria-hidden="true">Ⅱ</small></button>
+        <div class="telemetry-metric"><span class="metric-name" data-t="depth">Глубина</span><strong id="depth">0 <small>м</small></strong></div>
+        <div class="telemetry-metric gauge"><span class="metric-name" data-t="energy">Энергия</span><strong id="energy" role="meter" aria-valuemin="0">0 / 0</strong><i><b id="energy-bar"></b></i></div>
+        <div class="telemetry-metric gauge"><span class="metric-name" data-t="cargo">Груз</span><strong id="cargo" role="meter" aria-valuemin="0">0 / 0</strong><i><b id="cargo-bar"></b></i></div>
+        <div class="telemetry-metric gauge hull"><span class="metric-name" data-t="hull">Корпус</span><strong id="hull" role="meter" aria-valuemin="0">0 / 0</strong><i><b id="hull-bar"></b></i></div>
+        <div class="telemetry-metric wallet"><span class="metric-name" data-t="credits">Кредиты</span><strong id="credits">0</strong></div>
+      </header>
+      <div class="region"><b></b><span id="region"></span></div>
+      <aside class="notice" id="notice" role="status" hidden></aside>
+      <div class="scan-legend" id="scan-legend" hidden></div>
+      <div class="biome-scale" aria-hidden="true"><div class="scale-line"></div><i id="scale-position"></i><span>0</span><span>720</span></div>
+      <div id="brief" class="field-brief">
+        <span class="eyebrow" id="brief-label"></span><strong id="brief-title"></strong><p id="brief-detail"></p>
+      </div>
+      <nav class="field-tools" data-label="equipment">
+        <button type="button" id="base" class="tool-button"><span aria-hidden="true">⌂</span><span data-t="base">База</span></button>
+        <button type="button" id="scan" class="tool-button"><span aria-hidden="true">◎</span><span data-t="scan">Сканер</span></button>
+        <button type="button" id="log" class="tool-button"><span aria-hidden="true">◇</span><span data-t="journal">Журнал</span></button>
+      </nav>
+      <div class="drive" id="drive" role="group" data-label="controls">
+        <button type="button" data-drive="0,-1" class="drive-up" data-label="up">↑</button>
+        <button type="button" data-drive="-1,0" class="drive-left" data-label="left">←</button>
+        <button type="button" data-drive="0,1" class="drive-down" data-label="down">↓</button>
+        <button type="button" data-drive="1,0" class="drive-right" data-label="right">→</button>
+      </div>
+      <div class="dialog-backdrop" id="dialog-backdrop" hidden>
+        <section class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+          <div class="dialog-top">
+            <div><p class="eyebrow" id="dialog-section"></p><h2 id="dialog-title"></h2></div>
+            <button type="button" id="close" class="icon-button" data-label="close">×</button>
+          </div>
+          <div id="dialog-content" class="dialog-content"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
