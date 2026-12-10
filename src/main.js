@@ -28,6 +28,13 @@ const field = $('field');
 const backdrop = $('dialog-backdrop');
 const content = $('dialog-content');
 const canvas = $('mine');
+const materials = new Image();
+materials.addEventListener('load',() => {
+  if (!renderer) return;
+  renderer.setMaterials(materials);
+  if (isInField) renderer.draw(game,gameTime,scanUntil);
+});
+materials.src = new URL('../assets/geology.webp',import.meta.url);
 let renderer;
 let platform;
 let language = locale(read('language') ?? (navigator.language.startsWith('ru') ? 'ru' : 'en'));
@@ -45,6 +52,7 @@ let sdkPaused = false;
 let busy = false;
 let frame = 0;
 let lastFrame = 0;
+let lastDraw = 0;
 let gameTime = 0;
 let slowFrames = 0;
 let scanUntil = 0;
@@ -164,14 +172,17 @@ function clearControls() {
 
 function useInput(key, direction) {
   if (!gameplayActive()) return;
+  const prior = held.get(key);
+  if (prior?.x === direction.x && prior?.y === direction.y) return;
+  held.delete(key);
   held.set(key,direction);
+  game.tick(.001,direction);
   audio.unlock();
   updateDrive();
 }
 
 function release(key) {
-  held.delete(key);
-  updateDrive();
+  if (held.delete(key)) updateDrive();
 }
 
 function haptic(duration) {
@@ -261,7 +272,11 @@ function loop(now) {
   updateNotice(now);
   const visual = game.visual;
   audio.engine(visual.drilling, visual.progress > 0);
-  renderer.draw(game,gameTime,scanUntil);
+  const drawInterval = quality === 'low' ? 1000/31 : visual.progress > 0 ? 0 : 1000/31;
+  if (now - lastDraw >= drawInterval) {
+    lastDraw = now;
+    renderer.draw(game,gameTime,scanUntil);
+  }
   if (qualityPref === 'auto' && quality === 'high' && rawDelta > 0) {
     slowFrames = rawDelta > .031 ? slowFrames + 1 : Math.max(0, slowFrames - .33);
     if (slowFrames > 48) { quality = 'low'; renderer.resize(quality); }
@@ -350,6 +365,12 @@ function renderDialog(moveFocus = false) {
   if (adActive) {
     content.append(el('p',t('video')));
     return;
+  }
+  if (noticeText && ['rewarded','rewardUnavailable','saveError'].includes(noticeText.key) &&
+      performance.now() < noticeUntil) {
+    const feedback = el('p',t(noticeText.key,noticeText.fields),'dialog-feedback');
+    feedback.setAttribute('role','status');
+    content.append(feedback);
   }
   if (modal === 'base') {
     content.append(el('p',t('depotHelp')));
@@ -456,7 +477,7 @@ function start() {
   isInField = true;
   field.hidden = false;
   $('title-screen').hidden = true;
-  renderer ??= createRenderer(canvas);
+  renderer ??= createRenderer(canvas,materials);
   resize();
   updateHud();
   if (loaded.recovered) toast('recovered');

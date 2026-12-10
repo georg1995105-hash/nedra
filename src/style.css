@@ -90,6 +90,7 @@ h1 span { color: var(--accent); margin-left: .035em; }
 .dialog-content h3 { margin: 1.1em 0 .45em; font-size: .95rem; }
 .dialog-content p { color: #cdc6ba; font-size: .88rem; line-height: 1.5; margin: 0 0 .65rem; }
 .dialog-content .eyebrow { color: var(--accent); }
+.dialog-content .dialog-feedback { border-left: 2px solid var(--accent); padding-left: 8px; color: #f3d9b0; }
 .row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 7px; padding: 9px 0; border-top: 1px solid var(--line); font-size: .88rem; }
 .row small { display: block; color: #bab3a8; font-size: .72rem; line-height: 1.25; margin-top: 2px; }
 .row .secondary { font-size: .80rem; }

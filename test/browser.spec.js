@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createGame, createState, METERS_PER_TILE } from '../src/core/game.js';
 import { BACKUP_KEY, SAVE_KEY, decodeSave, encodeSave } from '../src/core/save.js';
 import { HEIGHT, HUB_X, ROCKS, WIDTH, tileAt } from '../src/core/world.js';
@@ -57,8 +58,8 @@ async function touch(page, client, control) {
   };
 }
 
-function shot(page, name) {
-  return page.screenshot({ path: `${screenshotDir}/${name}.png`, scale: 'css', animations: 'disabled' });
+function shot(page, name, scale = 'css') {
+  return page.screenshot({ path: `${screenshotDir}/${name}.png`, scale, animations: 'disabled' });
 }
 
 async function sellAndUpgrade(page) {
@@ -184,7 +185,7 @@ test('desktop expedition, pause, recovery and landscape gameplay captures', asyn
 
 test('mobile touch, short landscape, compact HUD and portrait gameplay captures', async ({ browser }) => {
   const mobile = await browser.newContext({
-    locale: 'ru-RU', viewport: { width: 720, height: 1280 }, screen: { width: 720, height: 1280 },
+    locale: 'ru-RU', viewport: { width: 360, height: 640 }, screen: { width: 360, height: 640 },
     isMobile: true, hasTouch: true, deviceScaleFactor: 2,
   });
   const page = await mobile.newPage();
@@ -193,13 +194,13 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
     await setSave(page, createState(42), { quality: 'high' });
     await start(page);
     const client = await mobile.newCDPSession(page);
-    await shot(page, 'portrait-01-surface');
+    await shot(page, 'portrait-01-surface', 'device');
     await descend(page, await touch(page, client, '.drive-down'), 32);
     await page.locator('#scan').tap();
     await expect(page.locator('#scan')).toHaveAttribute('aria-pressed', 'true');
-    await shot(page, 'portrait-02-survey');
+    await shot(page, 'portrait-02-survey', 'device');
     await sellAndUpgrade(page);
-    await shot(page, 'portrait-03-workshop');
+    await shot(page, 'portrait-03-workshop', 'device');
 
     await page.evaluate(({ key, snapshot }) => localStorage.setItem(key, snapshot), {
       key: SAVE_KEY, snapshot: encodeSave(deepWorld()),
@@ -207,7 +208,7 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
     await page.reload();
     await page.locator('#start').tap();
     await expect(page.locator('#region')).toHaveText('Кристаллический щит');
-    await shot(page, 'portrait-04-crystal-shield');
+    await shot(page, 'portrait-04-crystal-shield', 'device');
 
     for (const [width, height] of [[320, 568], [390, 844], [844, 390], [768, 1024]]) {
       await page.setViewportSize({ width, height });
@@ -275,4 +276,126 @@ test('mouse input and a damaged primary save recover through the browser', async
   expect(await readDepth(page)).toBeGreaterThanOrEqual(depthBeforeSave);
   expect(await readCredits(page)).toBe(256);
   expect(errors).toEqual([]);
+});
+
+test('reward settlement, pause and Web Audio in the isolated SDK contract fixture', async ({ page }) => {
+  const errors = watchErrors(page);
+  await setSave(page);
+  await page.addInitScript(() => {
+    const audio = AudioContext.prototype;
+    for (const method of ['resume', 'suspend']) {
+      const original = audio[method];
+      audio[method] = async function (...args) {
+        await original.apply(this, args);
+        window.nedraTestAudioState = this.state;
+      };
+    }
+  });
+  await page.route('**/platform.json', route => route.fulfill({
+    json: { platform: 'gamepush', projectId: '42', publicToken: 'test-fixture', testMode: true },
+  }));
+  await page.route('https://gamepush.com/sdk/game-score.js?**', route => {
+    const callback = new URL(route.request().url()).searchParams.get('callback');
+    return route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        const adEvents = new Map();
+        window[${JSON.stringify(callback)}]({
+          language: 'ru', isDev: true, isPaused: false,
+          player: { ready: Promise.resolve() }, on() {},
+          gameStart() {}, gameplayStart() {}, gameplayStop() {},
+          ads: {
+            isAdblockEnabled: false, isRewardedAvailable: true, isFullscreenAvailable: false,
+            on(name, listener) { adEvents.set(name, listener); },
+            showRewardedVideo() {
+              return new Promise(resolve => {
+                adEvents.get('rewarded:start')();
+                window.nedraSettleTestAd = value => {
+                  adEvents.get('rewarded:close')();
+                  resolve(value);
+                };
+              });
+            }
+          }
+        });
+      `,
+    });
+  });
+
+  await start(page);
+  await descend(page, keyboard(page, 'ArrowDown'), 16);
+  await page.locator('#base').click();
+  const offer = page.locator('[data-focus="reward-supplies"]');
+  await expect(offer).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.nedraTestAudioState)).toBe('running');
+  const before = Number(await page.locator('#cargo').getAttribute('aria-valuenow'));
+  const depth = await readDepth(page);
+
+  await offer.click();
+  await expect(page.getByText('Показ рекламы', { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.nedraTestAudioState)).toBe('suspended');
+  expect(await readDepth(page)).toBe(depth);
+  expect(Number(await page.locator('#cargo').getAttribute('aria-valuenow'))).toBe(before);
+  await page.evaluate(() => window.nedraSettleTestAd(false));
+  await expect(offer).toBeEnabled();
+  expect(Number(await page.locator('#cargo').getAttribute('aria-valuenow'))).toBe(before);
+  await expect.poll(() => page.evaluate(() => window.nedraTestAudioState)).toBe('running');
+
+  await offer.click();
+  await expect(page.getByText('Показ рекламы', { exact: true })).toBeVisible();
+  await page.evaluate(() => window.nedraSettleTestAd(true));
+  await expect(page.locator('#cargo')).toHaveAttribute('aria-valuenow', String(before + 2));
+  await expect(offer).toBeHidden();
+  expect((await readSave(page)).supplyUsed).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('Chromium render cadence and heap diagnostics during an expedition', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const errors = watchErrors(page);
+  await setSave(page, createState(42), { quality: 'high' });
+  await start(page);
+  const cdp = await page.context().newCDPSession(page);
+  const heapBefore = await cdp.send('Runtime.getHeapUsage');
+
+  await page.keyboard.down('ArrowDown');
+  let samples;
+  try {
+    samples = await page.evaluate(() => new Promise(resolve => {
+      const deltas = [];
+      const end = performance.now() + 3000;
+      let previous;
+      function record(now) {
+        if (previous !== undefined) deltas.push(now - previous);
+        previous = now;
+        if (now < end) requestAnimationFrame(record);
+        else resolve(deltas);
+      }
+      requestAnimationFrame(record);
+    }));
+  } finally { await page.keyboard.up('ArrowDown'); }
+
+  const heapAfter = await cdp.send('Runtime.getHeapUsage');
+  const depth = await readDepth(page);
+  const canvasPixels = await page.locator('#mine').evaluate(canvas => canvas.width * canvas.height);
+  expect(depth).toBeGreaterThanOrEqual(24);
+  expect(samples.length).toBeGreaterThan(20);
+  expect(canvasPixels).toBeLessThan(2_720_000);
+  expect(errors).toEqual([]);
+  samples.sort((a, b) => a - b);
+  const diagnostics = {
+    environment: 'GitHub Actions headless Chromium or local Playwright runner',
+    durationMs: Math.round(samples.reduce((sum, delta) => sum + delta, 0)),
+    canvasPixels,
+    renderedFrames: samples.length,
+    medianFrameMs: samples[Math.floor(samples.length * .5)],
+    p95FrameMs: samples[Math.floor(samples.length * .95)],
+    javaScriptHeapBytesBefore: heapBefore.usedSize,
+    javaScriptHeapBytesAfter: heapAfter.usedSize,
+    backingStorageBytesAfter: heapAfter.backingStorageSize,
+    depthMeters: depth,
+  };
+  await mkdir(testInfo.outputDir, { recursive: true });
+  await writeFile(testInfo.outputPath('chromium-render-metrics.json'), JSON.stringify(diagnostics, null, 2) + '\n');
+  console.log('Chromium render metrics', JSON.stringify(diagnostics));
 });

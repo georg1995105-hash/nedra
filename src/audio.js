@@ -5,6 +5,7 @@ export function createAudio() {
   let motorGain;
   let active = false;
   let enabled = true;
+  let motorState = 0;
 
   function unlock() {
     try {
@@ -38,6 +39,7 @@ export function createAudio() {
     output.gain.cancelScheduledValues(time);
     output.gain.setValueAtTime(Number(active && enabled), time);
     if (!active || !enabled) {
+      motorState = 0;
       motorGain.gain.cancelScheduledValues(time);
       motorGain.gain.setValueAtTime(0, time);
       void context.suspend().catch(() => {});
@@ -48,6 +50,9 @@ export function createAudio() {
 
   function engine(drilling, moving) {
     if (!context || !active || !enabled) return;
+    const state = drilling ? 2 : moving ? 1 : 0;
+    if (motorState === state) return;
+    motorState = state;
     motor.frequency.setTargetAtTime(drilling ? 73 : 49, context.currentTime, .065);
     motorGain.gain.setTargetAtTime(drilling ? .027 : moving ? .013 : 0, context.currentTime, .035);
   }

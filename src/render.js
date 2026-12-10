@@ -3,6 +3,7 @@ import { biomeAt, HEIGHT, HUB_X, ORES, ROCKS, tileAt, WIDTH } from './core/world
 const TILE = 96;
 const variants = 8;
 const oreIds = Object.keys(ORES);
+const rockIds = Object.keys(ROCKS).filter(id => id !== 'air');
 
 function random(seed) {
   let bits = seed >>> 0;
@@ -37,8 +38,19 @@ function box(g, x, y, w, h, color) {
 
 const index = (x, y) => ((Math.imul(x, 137) ^ Math.imul(y, 391) ^ Math.imul(x * y, 971)) >>> 0) % variants;
 
-function rockTexture(g, color, seed, background = false) {
+function rockTexture(g, rock, seed, background, material) {
+  const { color } = ROCKS[rock];
   const rand = random(seed);
+  if (material?.naturalWidth) {
+    const materialIndex = rockIds.indexOf(rock);
+    const section = material.naturalWidth / 3;
+    const crop = section * (background ? .90 : .56);
+    const x = (materialIndex % 3) * section + 2 + rand() * (section - crop - 4);
+    const y = Math.floor(materialIndex / 3) * section + 2 + rand() * (section - crop - 4);
+    g.drawImage(material,x,y,crop,crop,0,0,TILE,TILE);
+    box(g,0,0,TILE,TILE,background ? '#101317a8' : color + '29');
+    return;
+  }
   const base = g.createLinearGradient(0, 0, 18, TILE);
   base.addColorStop(0, color);
   base.addColorStop(.55, color);
@@ -238,11 +250,16 @@ function drill(g, x, y, size, visual, time) {
   g.restore();
 }
 
-export function createRenderer(canvas) {
+export function createRenderer(canvas, material) {
   const g = canvas.getContext('2d', { alpha: false });
   if (!g) throw new Error('Canvas 2D context unavailable');
-  const rocks = createAtlas(false, Object.keys(ROCKS).filter(id => id !== 'air'), (ctx,id,seed) => rockTexture(ctx,ROCKS[id].color,seed));
-  const caves = createAtlas(true, Object.keys(ROCKS).filter(id => id !== 'air'), (ctx,id,seed) => rockTexture(ctx,ROCKS[id].color,seed,true));
+  let rocks;
+  let caves;
+  function setMaterials(image) {
+    rocks = createAtlas(false,rockIds,(ctx,id,seed) => rockTexture(ctx,id,seed,false,image));
+    caves = createAtlas(true,rockIds,(ctx,id,seed) => rockTexture(ctx,id,seed,true,image));
+  }
+  setMaterials(material);
   const ores = createAtlas(false, oreIds, oreTexture);
   const motes = [];
   let width = 1, height = 1, dpr = 1, size = 60;
@@ -308,7 +325,10 @@ export function createRenderer(canvas) {
           continue;
         }
         blit(g,rocks,rock,variation,xx,yy,size+.5);
-        if (tile.ore) blit(g,ores,tile.ore,variation,xx,yy,size+.5);
+        const distance = Math.hypot(x-visual.x,y-visual.y);
+        const visibleOre = tile.ore && (distance < 2.45 ||
+          (scanning && distance <= game.stats.scanRadius));
+        if (visibleOre) blit(g,ores,tile.ore,variation,xx,yy,size+.5);
         if (boundary) { box(g,xx,yy,size+.5,size+.5,'#1213157f'); continue; }
         if (y === 1 || tileAt(state,x,y-1).rock === 'air') {
           polygon(g,[[xx,yy],[xx+size,yy],[xx+size,yy+size*.09],[xx+size*.75,yy+size*.16],
@@ -384,5 +404,5 @@ export function createRenderer(canvas) {
     drill(g,px,py + (visual.y < .5 ? size*.26*(1-visual.y*2) : 0),size*.86,visual,time);
   }
 
-  return { resize, draw, get aspect() { return width / height; } };
+  return { resize, draw, setMaterials };
 }
