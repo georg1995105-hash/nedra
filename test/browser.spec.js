@@ -282,9 +282,12 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
     const client = await mobile.newCDPSession(page);
     await expect(page.locator('#brief-detail')).toContainText(/джойстик.*(?:вниз|↓)/i);
     await shot(page, 'portrait-01-surface', 'device');
-    await descend(page, touchJoystick(page, client), 32);
+    await descend(page, touchJoystick(page, client), 36);
     await page.locator('#scan').tap();
     await expect(page.locator('#scan')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#brief-title')).toHaveText('Пора на поверхность');
+    await expect(page.locator('#brief-detail')).toBeVisible();
+    await expect(page.locator('#brief-scan')).toBeHidden();
     await shot(page, 'portrait-02-survey', 'device');
     await sellAndUpgrade(page);
     await page.locator('#close').tap();
@@ -459,6 +462,7 @@ test('workshop previews a locked rank and the expanded geology yields real benit
   expect(early.buy('drill')).toBe(true);
   await setSave(page, early.state, { quality: 'high' });
   await start(page);
+  await expect(page.locator('#brief-detail')).toHaveText('Бур берёт гранит. Продолжайте спуск.');
   await page.locator('#base').click();
   const purchase = page.locator('[data-focus="drill"]');
   const row = purchase.locator('..');

@@ -329,13 +329,13 @@ function updateHud() {
   $('scale-position').style.top = `${1+state.y / (HEIGHT-1)*96}%`;
   $('scan').setAttribute('aria-pressed', String(scanActive));
   $('scan-legend').hidden = !scanActive;
-  $('brief-scan').hidden = !scanActive;
+  const [title, help, detail] = currentTask();
+  $('brief-scan').hidden = !scanActive || ['returnTask','deliverTask','ascending','sellTask'].includes(title);
   if (scanActive) {
     const hint = surveyMessage();
     $('scan-legend').textContent = hint;
     $('brief-scan').textContent = hint;
   }
-  const [title, help, detail] = currentTask();
   $('brief-label').textContent = t('task');
   $('brief-title').textContent = t(title,detail);
   $('brief-detail').textContent = t(help,detail);
