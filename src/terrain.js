@@ -57,6 +57,7 @@ function collectScene(state,bounds) {
   const seams = new Map();
   const ores = [];
   const cavePoints = [];
+  const overhangs = [];
   const braces = [];
   const columns = right - left + 3;
   const cells = [];
@@ -111,6 +112,11 @@ function collectScene(state,bounds) {
           const point = pointOnSide(x,y,side,t,inset);
           solid.lineTo(...point);
           path.lineTo(...point);
+          if (side === 2 && i === 3 && grit(x,y,63) > .67) {
+            const below = cellAt(x,y+1);
+            const openSide = cellAt(x+1,y+1).rock === 'air' || cellAt(x-1,y+1).rock === 'air';
+            if (below.rock === 'air' && openSide) overhangs.push(point);
+          }
         }
         solid.lineTo(...end);
         path.lineTo(...end);
@@ -121,7 +127,7 @@ function collectScene(state,bounds) {
   }
   air.rect(left-1,.35,right-left+2,bottom+1);
   air.addPath(solid);
-  return { solid,air,floor,ceiling,creases,seams,ores,cavePoints,braces,bounds };
+  return { solid,air,floor,ceiling,creases,seams,ores,cavePoints,overhangs,braces,bounds };
 }
 
 function worldTransform(g,view) {
@@ -313,18 +319,28 @@ function drawCave(g,scene,view,backdrop) {
     haze.addColorStop(1,biome.color+'00');
     g.fillStyle = haze;
     g.fillRect(x-3,y-2.6,6,5);
-    if (!view.detail) continue;
-    const needle = new Path2D();
-    needle.moveTo(x-.86,y-1.09);
-    needle.lineTo(x-.67,y-.72);
-    needle.lineTo(x-.60,y-.18-snoot*.52);
-    needle.lineTo(x-.43,y-1.13);
-    needle.moveTo(x+.13,y-1.27);
-    needle.lineTo(x+.27,y-.80);
-    needle.lineTo(x+.37,y-.23-snoot*.48);
-    needle.lineTo(x+.56,y-1.17);
-    g.fillStyle = '#0c1415ad';
-    g.fill(needle);
+  }
+  if (view.detail) {
+    for (const [x,y] of scene.overhangs) {
+      const variation = grit(Math.round(x),Math.round(y),63);
+      const length = .24+variation*.49;
+      const width = .12+variation*.17;
+      const form = new Path2D();
+      form.moveTo(x-width,y-.18);
+      form.lineTo(x-width*.73,y+length*.20);
+      form.lineTo(x-width*.29,y+length*.39);
+      form.lineTo(x+width*.22,y+length*.91);
+      form.lineTo(x+width*.49,y+length*.59);
+      form.lineTo(x+width*.59,y+length*.34);
+      form.lineTo(x+width,y-.19);
+      form.closePath();
+      const stone = g.createLinearGradient(x,y-.15,x+width,y+length);
+      stone.addColorStop(0,'#0c1416d8');
+      stone.addColorStop(.52,'#202a29c7');
+      stone.addColorStop(1,'#21303274');
+      g.fillStyle = stone;
+      g.fill(form);
+    }
   }
   g.restore();
 }
