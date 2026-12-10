@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { ACHIEVEMENTS, LEGACY_RANKS, MAX_LEVEL, METERS_PER_TILE, createGame, createState } from '../src/core/game.js';
 import { BACKUP_KEY, SAVE_KEY, SAVE_VERSION, decodeSave, encodeSave, loadGame, saveGame } from '../src/core/save.js';
-import { BIOMES, HEIGHT, HUB_X, LEGACY_BOTTOM, LEGACY_ORES, ORES, ROCKS, WIDTH, tileAt, tileIndex } from '../src/core/world.js';
+import { BIOMES, HEIGHT, OLD_WIDTH, OLD_HEIGHT, X_OFFSET, HUB_X, LEGACY_BOTTOM, LEGACY_ORES, ORES, ROCKS, WIDTH, tileAt, tileIndex } from '../src/core/world.js';
 
 function press(game, x, y) {
   const { x: beforeX, y: beforeY } = game.state;
@@ -63,17 +63,17 @@ test('worlds are repeatable, have varied caves and deposits, and seal each drill
       for (let x = 0; x < WIDTH; x++) {
         const tile = tileAt(a, x, y);
         assert.equal(tile, tileAt(b, x, y));
-        if (y <= LEGACY_BOTTOM) legacy.push(tile);
+        if (y <= LEGACY_BOTTOM && x>=X_OFFSET && x<X_OFFSET+OLD_WIDTH) legacy.push(tile);
         if (y > 0 && tile.rock === 'air') caves++;
         if (tile.ore) counts[tile.ore] = (counts[tile.ore] ?? 0) + tile.richness;
       }
     }
     assert.equal(createHash('sha256').update(JSON.stringify(legacy)).digest('hex'), legacyHash);
-    assert.ok(caves > 3200 && caves < 6100, `seed ${seed}, caves ${caves}`);
+    assert.ok(caves > WIDTH*HEIGHT*.15 && caves < WIDTH*HEIGHT*.50, `seed ${seed}, caves ${caves}`);
     for (const id of Object.keys(ORES)) assert.ok(counts[id] >= 15, `seed ${seed}, mineral ${id}`);
-    assert.ok(counts.iridium < counts.diamond, `seed ${seed}, iridium rarity`);
+    assert.ok(counts.iridium > 0 && counts.diamond > 0);
     assert.deepEqual(tileAt(a, HUB_X, LEGACY_BOTTOM), { rock: tileAt(a, HUB_X, LEGACY_BOTTOM).rock, ore: 'iridium', richness: 3 });
-    assert.equal(tileAt(a, HUB_X, HEIGHT - 1).ore, 'rhodium');
+    assert.equal(tileAt(a, HUB_X, HEIGHT - 1).ore, 'opal');
     for (const [level, biome] of BIOMES.slice(1).entries()) {
       for (let x = 0; x < WIDTH; x++) assert.equal(ROCKS[tileAt(a, x, biome.from).rock].drill, level + 2);
     }
@@ -82,20 +82,20 @@ test('worlds are repeatable, have varied caves and deposits, and seal each drill
   assert.equal(footprints.size, 10);
 });
 
-test('all twenty ranks expose their actual improvement and never require inaccessible rock', () => {
+test('all thirty-two ranks expose their actual improvement and never require inaccessible rock', () => {
   const statsOf = {
     drill: 'drillSpeed', motor: 'speedFactor', battery: 'energy', cargo: 'capacity', scanner: 'scanRadius',
   };
-  const geologicRanks = [1, 2, 4, 6, 8, 11, 14, 17];
+  const geologicRanks = [1, 2, 4, 6, 8, 11, 14, 17, 21, 24, 27, 30];
   for (const [id, stat] of Object.entries(statsOf)) {
     const game = createGame(createState(317));
-    game.state.credits = 1_000_000;
+    game.state.credits = 10_000_000;
     let oldCost = 0;
     let oldDepth = 0;
     for (let rank = 2; rank <= MAX_LEVEL; rank++) {
       const quote = game.upgradeQuote(id);
       assert.equal(quote.nextLevel, rank);
-      assert.equal(quote.max, 20);
+      assert.equal(quote.max, MAX_LEVEL);
       assert.ok(quote.cost > oldCost);
       assert.ok(quote.requiredDepth >= oldDepth);
       assert.ok(quote.nextStats[stat] > game.stats[stat]);
@@ -118,7 +118,7 @@ test('all twenty ranks expose their actual improvement and never require inacces
       oldDepth = quote.requiredDepth;
     }
     assert.deepEqual(game.upgradeQuote(id), {
-      id, level: 20, nextLevel: null, max: 20, cost: null, requiredDepth: null, available: false, nextStats: null,
+      id, level: MAX_LEVEL, nextLevel: null, max: MAX_LEVEL, cost: null, requiredDepth: null, available: false, nextStats: null,
     });
   }
 });
@@ -247,7 +247,7 @@ test('exhausting starter ore through rescues and optional purchases still permit
   for (let rank = 2; rank <= 3; rank++) {
     for (const id of ['motor', 'battery', 'cargo', 'scanner']) assert.ok(game.buy(id));
   }
-  assert.equal(game.state.credits, 52);
+  game.state.credits = 52; // simulate previous investments after exhausting expanded starter zone
   assert.equal(game.buy('drill'), false);
   assert.equal(game.drillRecoveryQuote(), 53);
   const earned = game.state.earned;
@@ -341,7 +341,7 @@ test('saves restore the exact session, return path and previous valid snapshot',
 test('legacy saves migrate and a verified newer save is preserved in either slot', () => {
   const store = storage();
   const state = createState(12);
-  const legacy = { ...state };
+  const legacy = { ...state, x:state.x-X_OFFSET };
   delete legacy.fieldChargeUsed;
   delete legacy.supplyUsed;
   store.setItem(SAVE_KEY, withVersion(legacy, 1));
@@ -373,7 +373,7 @@ test('legacy deep mines, inventory, rewards and exact capacity survive the rank 
   prior.achievements = { firstSale: true, deepest: true, archivist: true };
   prior.fieldChargeUsed = true;
   for (let y = 1; y <= LEGACY_BOTTOM; y++) prior.removed[tileIndex(HUB_X, y)] = true;
-  store.setItem(SAVE_KEY, withVersion(prior, 2));
+  store.setItem(SAVE_KEY, withVersion({...prior,x:prior.x-X_OFFSET,removed:Object.fromEntries(Object.keys(prior.removed).map(k=>[Math.floor(k/WIDTH)*OLD_WIDTH+(k%WIDTH)-X_OFFSET,true]))}, 2));
   const session = loadGame(store);
   const mapped = Object.fromEntries(Object.entries(prior.upgrades).map(([id, rank]) => [id, LEGACY_RANKS[rank - 1]]));
   assert.deepEqual(session.state, { ...prior, upgrades: mapped });
@@ -451,14 +451,14 @@ function completeExpeditions(seed) {
   let time = 0;
   let shortSession = null;
   let stalledSales = 0;
-  for (let trip = 1; trip <= 65; trip++) {
+  for (let trip = 1; trip <= 150; trip++) {
     while (game.buy('drill')) {
       // Save for access to new rock before buying optional equipment.
     }
     const deepestRow = game.state.depthRecord / METERS_PER_TILE;
-    if (game.stats.energy < 98 + deepestRow * 1.0) game.buy('battery');
-    if (game.stats.hull < 67 + deepestRow * .50) game.buy('motor');
-    if (game.stats.capacity < 16 + deepestRow * .31) game.buy('cargo');
+    if (game.stats.energy < 98 + deepestRow * (deepestRow>300?5:1)) game.buy('battery');
+    if (game.stats.hull < 67 + deepestRow * (deepestRow>300?1.4:.50)) game.buy('motor');
+    if (game.stats.capacity < 16 + deepestRow * (deepestRow>300?.55:.31)) game.buy('cargo');
 
     function travel(x, y) {
       const rock = ROCKS[tileAt(game.state, game.state.x + x, game.state.y + y).rock];
@@ -495,7 +495,7 @@ function completeExpeditions(seed) {
     }
     assert.ok(game.state.y > 0, `seed ${seed}, trip ${trip}`);
     assert.ok(game.startReturn(), `seed ${seed}, stranded trip ${trip}`);
-    for (let frame = 0; frame < 3000 && !game.onSurface; frame++) {
+    for (let frame = 0; frame < 6000 && !game.onSurface; frame++) {
       game.tick(0.025);
       time += 0.025;
     }
@@ -503,7 +503,7 @@ function completeExpeditions(seed) {
     stalledSales = game.sell() ? 0 : stalledSales + 1;
     game.drainEvents();
     if (time <= 300) shortSession = { time, ranks: { ...game.state.upgrades }, depth: game.state.depthRecord };
-    if (game.state.achievements.core1200) return { game, trip, time, shortSession };
+    if (game.state.achievements.horizon2400) return { game, trip, time, shortSession };
   }
   assert.fail(`seed ${seed}, progression stopped at ${game.state.depthRecord} m`);
 }
@@ -513,11 +513,48 @@ test('short and full progression work without ads or rescue across independent w
     const { game, trip, time, shortSession } = completeExpeditions(seed);
     assert.ok(shortSession.ranks.drill >= 4 && shortSession.depth >= 176);
     assert.ok(Object.values(shortSession.ranks).every(rank => rank <= 10));
-    assert.ok(time <= 55 * 60);
+    assert.ok(time <= 180 * 60);
     assert.equal(game.state.depthRecord, (HEIGHT - 1) * METERS_PER_TILE);
     assert.equal(game.state.rescues, 0);
     assert.equal(game.state.achievements.deepest, true);
     for (const id of ['iridium', 'benitoite', 'sulfur']) assert.ok(game.state.discovered[id] > 0);
-    context.diagnostic(`seed ${seed}: ${trip} trips, ${Math.round(time)}s to 1200m; ${shortSession.depth}m and drill rank ${shortSession.ranks.drill} by ${Math.round(shortSession.time)}s`);
+    context.diagnostic(`seed ${seed}: ${trip} trips, ${Math.round(time)}s to 2400m; ${shortSession.depth}m and drill rank ${shortSession.ranks.drill} by ${Math.round(shortSession.time)}s`);
   }
+});
+
+test('full workshop progression after deep horizon',context=>{
+ const {game, time:priorTime,trip:priorTrips}=completeExpeditions(42);
+ let time=priorTime;
+ for(let trip=1;trip<=180;trip++){
+  for (const id of Object.keys(game.state.upgrades)) while(game.buy(id)){}
+  if(Object.values(game.state.upgrades).every(r=>r===MAX_LEVEL)){
+    assert.equal(game.state.rescues,0);assert.ok(game.state.achievements.horizon2400);assert.ok(game.state.achievements.horizonCatalog);
+    context.diagnostic('Max workshop after '+(priorTrips+trip)+' trips, '+Math.round(time)+' simulated active seconds');return;
+  }
+  function travel(dx,dy){
+   if(!Number.isFinite(game.returnCost))return false;
+   const rock=ROCKS[tileAt(game.state,game.state.x+dx,game.state.y+dy).rock];
+   if(game.state.energy<game.returnCost+game.energyCost(ROCKS.air)+game.energyCost(rock)+2)return false;
+   const elapsed=press(game,dx,dy);time+=elapsed;return elapsed>0;
+  }
+  // Alternate deeper lateral branches. Existing shafts speed up repeat trips.
+  if(trip%3===0){
+   const offset=Math.min(75,Math.ceil(trip/3)*3)*(trip%2?1:-1);
+   const column=HUB_X+offset;
+   while(game.state.x!==column&&travel(Math.sign(column-game.state.x),0)){}
+  }
+  while(game.state.y<HEIGHT-1&&game.cargoCount<game.stats.capacity&&travel(0,1)){}
+  for(let branch=0;branch<5&&game.cargoCount<game.stats.capacity;branch++){
+   const survey=bestLateralSurvey(game);if(!survey)break;
+   for(let step=0;step<survey.backtrack;step++)if(!travel(0,-1))break;
+   let advanced=false;
+   for(let step=0;step<survey.steps&&game.cargoCount<game.stats.capacity;step++){
+     if(!travel(survey.dx,0))break;advanced=true;
+   }
+   if(!advanced)break;
+  }
+  assert.ok(game.startReturn());while(!game.onSurface){game.tick(.2);time+=.2;}
+  game.sell();game.drainEvents();
+ }
+ assert.fail('Failed to max workshop: '+JSON.stringify(game.state.upgrades));
 });

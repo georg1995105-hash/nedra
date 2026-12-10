@@ -14,8 +14,8 @@ test('WebKit portrait touch drives the drill, sells ore and restores progress', 
   await expect(page.locator('#depth')).toHaveText('0 м');
   await expect.poll(() => page.locator('#mine').evaluate(canvas => canvas.getBoundingClientRect().width)).toBe(390);
 
-  const joystick = page.locator('#drive');
-  const rect = await joystick.boundingBox();
+  const drive = page.locator('#drive');
+  const rect = await drive.boundingBox();
   expect(rect).toBeTruthy();
   await page.touchscreen.tap(rect.x + rect.width / 2, rect.y + rect.height / 2);
   await page.waitForTimeout(475);
@@ -25,7 +25,7 @@ test('WebKit portrait touch drives the drill, sells ore and restores progress', 
     await page.touchscreen.tap(rect.x + rect.width / 2, rect.y + rect.height * .85);
     await expect(page.locator('#depth')).toHaveText(`${row * 4} м`);
   }
-  await expect(joystick).not.toHaveAttribute('data-active', /.*/);
+  await expect(drive).not.toHaveAttribute('data-active', /.*/);
   await expect(page.locator('#base-label')).toHaveText('Подъём');
   await expect(page.locator('#cargo')).not.toHaveAttribute('aria-valuenow', '0');
   await page.locator('#scan').tap();
