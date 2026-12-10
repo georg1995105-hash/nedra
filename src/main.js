@@ -29,12 +29,17 @@ const backdrop = $('dialog-backdrop');
 const content = $('dialog-content');
 const canvas = $('mine');
 const materials = new Image();
+const rig = new Image();
 materials.addEventListener('load',() => {
   if (!renderer) return;
   renderer.setMaterials(materials);
   if (isInField) renderer.draw(game,gameTime,scanUntil);
 });
 materials.src = new URL('../assets/geology.webp',import.meta.url);
+rig.addEventListener('load',() => {
+  if (isInField && renderer) renderer.draw(game,gameTime,scanUntil);
+});
+rig.src = new URL('../assets/rig.webp',import.meta.url);
 let renderer;
 let platform;
 let language = locale(read('language') ?? (navigator.language.startsWith('ru') ? 'ru' : 'en'));
@@ -321,6 +326,7 @@ function sell(multiplier) {
   saleCount += 1;
   consumeEvents();
   flush();
+  updateHud();
   setModal('sale');
   // The result screen has no rewarded action and gameplay is already paused.
   if (multiplier === 1 && saleCount >= 3 && gameTime >= breakAvailableAt && platform?.canInterstitial()) {
@@ -477,7 +483,7 @@ function start() {
   isInField = true;
   field.hidden = false;
   $('title-screen').hidden = true;
-  renderer ??= createRenderer(canvas,materials);
+  renderer ??= createRenderer(canvas,materials,rig);
   resize();
   updateHud();
   if (loaded.recovered) toast('recovered');

@@ -200,18 +200,25 @@ function station(g, screenX, ground, size, time) {
   g.restore();
 }
 
-function drill(g, x, y, size, visual, time) {
+function drill(g, x, y, size, visual, time, rig) {
   const jig = visual.drilling ? Math.sin(time * 83) * 1.1 : 0;
   const flip = visual.dx < 0 ? -1 : 1;
   g.save();
   g.translate(x, y + jig);
   g.scale(size / 100, size / 100);
-  if (!visual.dx && visual.dy) g.rotate((visual.dy > 0 ? 1 : -1) * .39);
+  if (!visual.dx && visual.dy && (visual.drilling || visual.y > .05)) {
+    g.rotate((visual.dy > 0 ? 1 : -1) * .77);
+  }
   g.scale(flip, 1);
   g.fillStyle = '#0909089c';
   g.beginPath();
   g.ellipse(-5, 21, 43, 7, 0, 0, Math.PI * 2);
   g.fill();
+  if (rig?.naturalWidth) {
+    g.drawImage(rig,-48,-28,103,50);
+    g.restore();
+    return;
+  }
   const iron = g.createLinearGradient(0,-14,0,22);
   iron.addColorStop(0,'#a49d88');
   iron.addColorStop(.25,'#4e4c42');
@@ -250,7 +257,7 @@ function drill(g, x, y, size, visual, time) {
   g.restore();
 }
 
-export function createRenderer(canvas, material) {
+export function createRenderer(canvas, material, rig) {
   const g = canvas.getContext('2d', { alpha: false });
   if (!g) throw new Error('Canvas 2D context unavailable');
   let rocks;
@@ -401,7 +408,7 @@ export function createRenderer(canvas, material) {
       }
     }
     g.globalAlpha = 1;
-    drill(g,px,py + (visual.y < .5 ? size*.26*(1-visual.y*2) : 0),size*.86,visual,time);
+    drill(g,px,py + (visual.y < .5 ? size*.26*(1-visual.y*2) : 0),size*.92,visual,time,rig);
   }
 
   return { resize, draw, setMaterials };
