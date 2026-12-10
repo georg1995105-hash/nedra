@@ -24,6 +24,7 @@ const audio = createAudio();
 const held = new Map();
 const resetFocus = new Map();
 const drives = [...document.querySelectorAll('[data-drive]')];
+const compactControls = matchMedia('(max-width: 600px), (pointer: coarse) and (max-width: 1100px)');
 const field = $('field');
 const backdrop = $('dialog-backdrop');
 const content = $('dialog-content');
@@ -212,7 +213,9 @@ function consumeEvents() {
         break;
       case 'blocked': {
         const messages = { drill: 'needDrill', cargo: 'full', energy: 'noEnergy', hull: 'noHull', edge: 'edge' };
-        toast(messages[event.reason] ?? 'edge', { level: event.required });
+        if (event.reason !== 'cargo' || !compactControls.matches) {
+          toast(messages[event.reason] ?? 'edge', { level: event.required });
+        }
         audio.cue('blocked');
         break;
       }
@@ -262,6 +265,8 @@ function updateHud() {
   $('scan').setAttribute('aria-pressed', String(scanActive));
   $('scan-legend').hidden = !scanActive;
   $('scan-legend').textContent = t('scanTip');
+  $('brief-scan').hidden = !scanActive;
+  $('brief-scan').textContent = t('scanTip');
   const [title, help, detail] = currentTask();
   $('brief-label').textContent = t('task');
   $('brief-title').textContent = t(title,detail);

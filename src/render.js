@@ -62,23 +62,23 @@ function oreTexture(g, id, seed) {
   }
 }
 
-function createAtlas(kind, keys, painter) {
+function createOreAtlas() {
   const surface = document.createElement('canvas');
   surface.width = variants * TILE;
-  surface.height = keys.length * TILE;
+  surface.height = oreIds.length * TILE;
   const g = surface.getContext('2d');
-  for (const [row, key] of keys.entries()) {
+  for (const [row, id] of oreIds.entries()) {
     for (let col = 0; col < variants; col++) {
       g.save();
       g.translate(col * TILE, row * TILE);
       g.beginPath();
       g.rect(0, 0, TILE, TILE);
       g.clip();
-      painter(g, key, (row + 1) * 21979 + col * 317, kind);
+      oreTexture(g,id,(row+1)*21979+col*317);
       g.restore();
     }
   }
-  return { surface, rows: new Map(keys.map((key, row) => [key, row])) };
+  return { surface,rows:new Map(oreIds.map((id,row) => [id,row])) };
 }
 
 function sky(g, width, ground, pos, tile, detail, ridge) {
@@ -213,7 +213,32 @@ function ambientLight(g,view,px,py,aim) {
   g.restore();
 }
 
-function headlight(g,view,scene,px,py,aim) {
+function beamTexture() {
+  const surface = document.createElement('canvas');
+  surface.width = 224;
+  surface.height = 144;
+  const g = surface.getContext('2d');
+  const beam = g.createImageData(surface.width,surface.height);
+  for (let x = 0; x < surface.width; x++) {
+    const reach = x/(surface.width-1);
+    const width = .035+reach*.67;
+    const falloff = (1-reach)**1.37*Math.min(1,reach*13);
+    for (let y = 0; y < surface.height; y++) {
+      const cross = (y/surface.height*2-1)/width;
+      const center = Math.exp(-cross*cross*5.2);
+      const edge = Math.exp(-cross*cross*1.35);
+      const index = (y*surface.width+x)*4;
+      beam.data[index] = 255;
+      beam.data[index+1] = 206-reach*27;
+      beam.data[index+2] = 145-reach*22;
+      beam.data[index+3] = (center*107+edge*53)*falloff;
+    }
+  }
+  g.putImageData(beam,0,0);
+  return surface;
+}
+
+function headlight(g,view,scene,px,py,aim,beam) {
   const {size,game} = view;
   const x = px + aim.x*size*.38;
   const y = py + aim.y*size*.38 - (aim.y === 0 ? size*.195 : 0);
@@ -225,23 +250,7 @@ function headlight(g,view,scene,px,py,aim) {
   g.translate(x,y);
   g.rotate(angle);
   g.globalCompositeOperation = 'screen';
-  const spill = g.createLinearGradient(0,0,distance,0);
-  spill.addColorStop(0,'#ffd8a363');
-  spill.addColorStop(.24,'#edb97469');
-  spill.addColorStop(.59,'#dfa26134');
-  spill.addColorStop(1,'#d58b5500');
-  for (const [aperture,alpha] of [[.54,.26],[.394,.47],[.245,.72]]) {
-    g.globalAlpha = alpha;
-    const end = distance*aperture;
-    g.beginPath();
-    g.moveTo(-size*.03,-size*.048);
-    g.bezierCurveTo(distance*.18,-end*.29,distance*.68,-end*.77,distance,-end);
-    g.quadraticCurveTo(distance+size*.16,0,distance,end);
-    g.bezierCurveTo(distance*.7,end*.77,distance*.18,end*.29,-size*.03,size*.046);
-    g.closePath();
-    g.fillStyle = spill;
-    g.fill();
-  }
+  g.drawImage(beam,-size*.025,-distance*.59,distance,distance*1.18);
   if (inMine && view.detail) {
     for (let i = 0; i < 10; i++) {
       const along = (grit(i,307,5)+view.time*(.035+grit(i,19,4)*.03))%1;
@@ -365,7 +374,8 @@ function showDebris(g,particles,view,delta) {
 export function createRenderer(canvas,{ materials,rig,ridge,station:headframe }) {
   const g = canvas.getContext('2d',{alpha:false});
   if (!g) throw new Error('Canvas 2D context unavailable');
-  const ores = createAtlas(false,oreIds,oreTexture);
+  const ores = createOreAtlas();
+  const beam = beamTexture();
   const terrain = createTerrain(g,materials,ores);
   const particles = [];
   let width = 1, height = 1, dpr = 1, size = 56;
@@ -430,7 +440,7 @@ export function createRenderer(canvas,{ materials,rig,ridge,station:headframe })
     const scene = terrain.draw(view);
     ambientLight(g,view,px,py,aim);
     const rigY = py+size*.16*(1-Math.min(1,visual.y*2));
-    headlight(g,view,scene,px,rigY,aim);
+    headlight(g,view,scene,px,rigY,aim,beam);
     fracture(g,view);
     if (visual.drilling && time > nextPuff) {
       nextPuff = time+(detail ? .033 : .084);

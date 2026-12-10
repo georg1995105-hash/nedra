@@ -22,25 +22,27 @@ function clamp01(value) {
 }
 
 function motion(ctx, visual, time) {
+  const activity = visual.drilling ? 1 : visual.progress > 0 ? .54 : 0;
+  const surfaceIdle = visual.y === 0 && activity === 0;
+  const pitch = visual.dx || surfaceIdle ? 0 : visual.dy * VERTICAL_PITCH;
   let pose = poses.get(ctx);
   if (!pose) {
     pose = {
       facing: visual.dx < 0 ? -1 : 1,
-      pitch: visual.dx ? 0 : visual.dy * VERTICAL_PITCH,
+      pitch,
       time, x: visual.x, y: visual.y, throttle: 0, flight: 0, tracks: 0,
     };
     poses.set(ctx, pose);
   }
   const delta = Math.min(.05, Math.max(0, time - pose.time));
   const distance = Math.min(.24, Math.hypot(visual.x - pose.x, visual.y - pose.y));
-  const activity = visual.drilling ? 1 : visual.progress > 0 ? .54 : 0;
-  pose.throttle += (activity - pose.throttle) * (1 - Math.exp(-delta * 20));
+  pose.throttle = surfaceIdle ? 0 : pose.throttle + (activity - pose.throttle) * (1 - Math.exp(-delta * 20));
   if (visual.dx && Math.sign(visual.dx) !== pose.facing) {
     pose.facing *= -1;
     pose.pitch *= -1;
   }
-  const aim = visual.dx ? 0 : visual.dy * pose.facing * VERTICAL_PITCH;
-  pose.pitch += (aim - pose.pitch) * (1 - Math.exp(-delta * 24));
+  const aim = pitch * pose.facing;
+  pose.pitch = surfaceIdle ? 0 : pose.pitch + (aim - pose.pitch) * (1 - Math.exp(-delta * 24));
   pose.flight = (pose.flight + delta * pose.throttle * 3.8) % 1;
   pose.tracks += distance * 157 + (visual.drilling ? delta * 21 : 0);
   pose.time = time;

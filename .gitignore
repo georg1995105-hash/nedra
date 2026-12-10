@@ -4,5 +4,6 @@
 /test-results/
 /playwright-report/
 /media/screenshots/
+/media/videos/
 /nedra-gamepush-*.zip
 .env*

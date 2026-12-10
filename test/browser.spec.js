@@ -418,7 +418,6 @@ test('record real desktop and touch expeditions from drilling to sale', async ({
 
   for (const mobile of [false, true]) {
     const viewport = mobile ? { width: 360, height: 640 } : { width: 1280, height: 720 };
-    const recording = mobile ? { width: 720, height: 1280 } : viewport;
     const context = await browser.newContext({
       baseURL: 'http://127.0.0.1:4173',
       locale: 'ru-RU',
@@ -427,7 +426,7 @@ test('record real desktop and touch expeditions from drilling to sale', async ({
       isMobile: mobile,
       hasTouch: mobile,
       deviceScaleFactor: mobile ? 2 : 1,
-      recordVideo: { dir: testInfo.outputPath('raw-video'), size: recording },
+      recordVideo: { dir: testInfo.outputPath('raw-video'), size: viewport },
     });
     const page = await context.newPage();
     const video = page.video();

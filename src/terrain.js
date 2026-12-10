@@ -1,4 +1,4 @@
-import { BIOMES, biomeAt, HEIGHT, ORES, ROCKS, tileAt, WIDTH } from './core/world.js';
+import { BIOMES, biomeAt, HEIGHT, ROCKS, tileAt, WIDTH } from './core/world.js';
 
 const rockIds = Object.keys(ROCKS).filter(id => id !== 'air');
 const tileWidth = 0.5;
@@ -35,8 +35,10 @@ function pointOnSide(x,y,side,t,depth) {
 function corners(x,y,sides,side) {
   const previous = directions[(side+3)%4];
   const next = directions[side];
-  const a = sides[(side+3)%4] ? .075 : 0;
-  const b = sides[side] ? .075 : 0;
+  const vx = x+Number(next.from[0] > 0);
+  const vy = y+Number(next.from[1] > 0);
+  const a = sides[(side+3)%4] ? .036+grit(vx,vy,31+previous.dx+3*previous.dy)*.116 : 0;
+  const b = sides[side] ? .036+grit(vx,vy,31+next.dx+3*next.dy)*.116 : 0;
   return [x+next.from[0]-previous.dx*a-next.dx*b, y+next.from[1]-previous.dy*a-next.dy*b];
 }
 
@@ -64,9 +66,15 @@ function collectScene(state,bounds) {
   const cellAt = (x,y) => cells[(y-top+1)*columns+x-left+1];
   for (let y = top; y <= bottom; y++) {
     const biome = biomeAt(y);
+    let interior = 0;
     for (let x = left; x <= right; x++) {
       const tile = cellAt(x,y);
       const neighbors = directions.map(({dx,dy}) => cellAt(x+dx,y+dy).rock === 'air');
+      const unbroken = tile.rock !== 'air' && neighbors.every(side => !side);
+      if (!unbroken && interior) {
+        solid.rect(x-interior-tileWidth,y-tileWidth,interior,1);
+        interior = 0;
+      }
       if (tile.rock === 'air') {
         if (neighbors.filter(Boolean).length >= 3 && grit(x,y,14) > .67) cavePoints.push({x,y});
         if (!neighbors[0] && state.removed[y*WIDTH+x] && grit(x,y,76) > .89) braces.push({x,y});
@@ -80,8 +88,8 @@ function collectScene(state,bounds) {
         seams.set(tile.rock,points);
       }
 
-      if (neighbors.every(side => !side)) {
-        solid.rect(x-tileWidth,y-tileWidth,1,1);
+      if (unbroken) {
+        interior += 1;
         continue;
       }
 
@@ -109,6 +117,7 @@ function collectScene(state,bounds) {
       }
       solid.closePath();
     }
+    if (interior) solid.rect(right+1-interior-tileWidth,y-tileWidth,interior,1);
   }
   air.rect(left-1,.35,right-left+2,bottom+1);
   air.addPath(solid);
@@ -121,21 +130,40 @@ function worldTransform(g,view) {
 }
 
 function materialSurface(image,rock,row) {
-  const sampleSize = 288;
-  const surface = canvasOf(sampleSize*2);
+  const sampleSize = 480;
+  const surface = canvasOf(sampleSize);
   const c = surface.getContext('2d',{alpha:false});
   const section = image?.naturalWidth/3;
   if (section) {
-    for (let y = 0; y < 2; y++) {
-      for (let x = 0; x < 2; x++) {
-        c.save();
-        c.translate(x ? sampleSize*2 : 0,y ? sampleSize*2 : 0);
-        c.scale(x ? -1 : 1,y ? -1 : 1);
-        c.drawImage(image,(row%3)*section+3,Math.floor(row/3)*section+3,
-          section-6,section-6,0,0,sampleSize,sampleSize);
-        c.restore();
+    const feather = 88;
+    const stride = sampleSize+feather;
+    const source = canvasOf(stride).getContext('2d',{willReadFrequently:true});
+    source.drawImage(image,(row%3)*section+3,Math.floor(row/3)*section+3,
+      section-6,section-6,0,0,stride,stride);
+    const raw = source.getImageData(0,0,stride,stride).data;
+    const tile = c.createImageData(sampleSize,sampleSize);
+    // Blend wrapped edges without mirror symmetry or a sharp material seam.
+    const weight = Array.from({length:feather},(_,i) => {
+      const t = i/(feather-1);
+      return t*t*(3-2*t);
+    });
+    for (let y = 0; y < sampleSize; y++) {
+      const v = weight[y] ?? 1;
+      for (let x = 0; x < sampleSize; x++) {
+        const u = weight[x] ?? 1;
+        const sourcePixel = (y*stride+x)*4;
+        const right = x < feather ? sourcePixel+sampleSize*4 : sourcePixel;
+        const bottom = y < feather ? stride*sampleSize*4 : 0;
+        const target = (y*sampleSize+x)*4;
+        for (let channel = 0; channel < 3; channel++) {
+          const upper = raw[sourcePixel+channel]*u+raw[right+channel]*(1-u);
+          const lower = raw[sourcePixel+bottom+channel]*u+raw[right+bottom+channel]*(1-u);
+          tile.data[target+channel] = upper*v+lower*(1-v);
+        }
+        tile.data[target+3] = 255;
       }
     }
+    c.putImageData(tile,0,0);
   } else {
     c.fillStyle = ROCKS[rock].color;
     c.fillRect(0,0,surface.width,surface.height);
@@ -153,7 +181,7 @@ function materialSurface(image,rock,row) {
 function patternSet(g,surfaces,sample,xShift,yShift) {
   return Object.fromEntries(rockIds.map((id,i) => {
     const pattern = g.createPattern(surfaces[id],'repeat');
-    pattern.setTransform({a:sample,d:sample,e:xShift+i*.49,f:yShift+i*.218});
+    pattern.setTransform({a:sample*1.23,d:sample,e:xShift+i*.49,f:yShift+i*.218});
     return [id,pattern];
   }));
 }
@@ -237,8 +265,7 @@ function strataFill(g,scene,patterns) {
   g.globalAlpha = 1;
 }
 
-function drawSediment(g,scene) {
-  const {left,right,top,bottom} = scene.bounds;
+function sedimentPaths({left,right,top,bottom}) {
   const start = Math.floor((top-2)/2.45);
   const detail = new Path2D(), shade = new Path2D(), bright = new Path2D();
   for (let row = start; row <= bottom/2.45+1; row++) {
@@ -247,6 +274,11 @@ function drawSediment(g,scene) {
     shade.addPath(segmentPath(left-1,right+1,y,.16));
     if (row % 3 === 0) bright.addPath(segmentPath(left-1,right+1,y,-.066));
   }
+  return { detail,shade,bright };
+}
+
+function drawSediment(g,scene) {
+  const {detail,shade,bright} = scene.sediment ??= sedimentPaths(scene.bounds);
   g.lineWidth = .13;
   g.strokeStyle = '#1f191823';
   g.stroke(shade);
@@ -263,6 +295,7 @@ function drawCave(g,scene,view,backdrop) {
   const biome = biomeAt(Math.round(view.game.visual.y));
   g.save();
   worldTransform(g,view);
+  g.clip(scene.air,'evenodd');
   const texture = backdrop[biome.rock];
   texture.setTransform({
     a:.019,d:.023,e:-view.x0/view.size*.12-2,f:-view.y0/view.size*.13+.18,
@@ -270,7 +303,7 @@ function drawCave(g,scene,view,backdrop) {
   const minX = left-1, wide = right-left+2;
   g.fillStyle = texture;
   g.fillRect(minX,Math.max(.5,top-1),wide,bottom-top+3);
-  g.fillStyle = '#101719ca';
+  g.fillStyle = '#101719a8';
   g.fillRect(minX,Math.max(.5,top-1),wide,bottom-top+3);
   for (const {x,y} of scene.cavePoints) {
     const snoot = grit(x,y,92);
@@ -283,9 +316,11 @@ function drawCave(g,scene,view,backdrop) {
     if (!view.detail) continue;
     const needle = new Path2D();
     needle.moveTo(x-.86,y-1.09);
+    needle.lineTo(x-.67,y-.72);
     needle.lineTo(x-.60,y-.18-snoot*.52);
     needle.lineTo(x-.43,y-1.13);
     needle.moveTo(x+.13,y-1.27);
+    needle.lineTo(x+.27,y-.80);
     needle.lineTo(x+.37,y-.23-snoot*.48);
     needle.lineTo(x+.56,y-1.17);
     g.fillStyle = '#0c1415ad';
@@ -299,16 +334,29 @@ function drawBevels(g,scene,view) {
   worldTransform(g,view);
   g.lineJoin = 'round';
   g.lineCap = 'round';
-  const strokes = [
-    [scene.floor,.19,'#110f0d7a'], [scene.ceiling,.23,'#0c1012ae'], [scene.creases,.15,'#0e111378'],
-    [scene.floor,.083,'#ae8b605e'], [scene.ceiling,.055,'#bba49129'], [scene.creases,.037,'#baa18445'],
-    [scene.floor,.026,'#dfc09074'],
-  ];
-  for (const [line,width,color] of strokes) {
+  g.save();
+  g.clip(scene.air,'evenodd');
+  for (const [line,width,color] of [
+    [scene.ceiling,.32,'#080d1160'],[scene.ceiling,.16,'#080d116d'],
+    [scene.creases,.25,'#080e114f'],[scene.creases,.11,'#080e1148'],
+    [scene.floor,.18,'#090e114b'],
+  ]) {
     g.lineWidth = width;
     g.strokeStyle = color;
     g.stroke(line);
   }
+  g.restore();
+  g.save();
+  g.clip(scene.solid);
+  for (const [line,width,color] of [
+    [scene.floor,.22,'#ac94771e'],[scene.floor,.072,'#e1c49b40'],
+    [scene.ceiling,.18,'#0c0d0f49'],[scene.creases,.13,'#c1ad911b'],
+  ]) {
+    g.lineWidth = width;
+    g.strokeStyle = color;
+    g.stroke(line);
+  }
+  g.restore();
   for (const {x,y} of scene.braces) {
     const nx = x + (grit(x,y,31)-.5)*.42, ny = y-.34;
     const glow = g.createRadialGradient(nx,ny+.025,0,nx,ny+.05,.78);
@@ -342,8 +390,8 @@ export function createTerrain(g,material,oreAtlas) {
 
   function setMaterials(image) {
     const surfaces = Object.fromEntries(rockIds.map((rock,row) => [rock,materialSurface(image,rock,row)]));
-    primary = patternSet(g,surfaces,.0087,-.4,-.13);
-    secondary = patternSet(blend,surfaces,.0068,.21,1.27);
+    primary = patternSet(g,surfaces,.0119,-.4,-.13);
+    secondary = patternSet(blend,surfaces,.0094,.21,1.27);
     backdrop = patternSet(g,surfaces,.013,.2,1.14);
   }
   setMaterials(material);

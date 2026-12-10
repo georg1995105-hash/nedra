@@ -29,15 +29,24 @@ jobs:
       - run: npm run test:browser
       - name: Export and verify gameplay recordings
         run: |
+          command -v ffmpeg >/dev/null || sudo apt-get install -y --no-install-recommends ffmpeg
           mkdir -p media/videos
           for device in desktop mobile; do
-            if [ "$device" = desktop ]; then expected=1280x720; else expected=720x1280; fi
             source="test-results/gameplay/${device}-expedition.webm"
             target="media/videos/${device}-expedition.mp4"
-            ffmpeg -hide_banner -loglevel error -i "$source" -map 0:v:0 -an -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -movflags +faststart "$target"
+            if [ "$device" = desktop ]; then
+              source_size=1280x720
+              target_size=1280x720
+            else
+              source_size=360x640
+              target_size=720x1280
+            fi
+            source_dimensions=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$source")
+            test "$source_dimensions" = "$source_size"
+            ffmpeg -hide_banner -loglevel error -i "$source" -map 0:v:0 -an -vf "scale=${target_size/x/:}:flags=lanczos" -c:v libx264 -preset fast -crf 18 -pix_fmt yuv420p -movflags +faststart "$target"
             dimensions=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$target")
             duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$target")
-            test "$dimensions" = "$expected"
+            test "$dimensions" = "$target_size"
             awk -v seconds="$duration" 'BEGIN { exit !(seconds >= 8 && seconds <= 25) }'
             ffmpeg -v error -xerror -i "$target" -f null -
             printf '%s %s %.2f sec\n' "$device" "$dimensions" "$duration"
