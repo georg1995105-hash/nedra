@@ -157,15 +157,21 @@ test('desktop expedition, pause, recovery and landscape gameplay captures', asyn
   await expect(page.locator('#field')).toBeVisible();
 
   await sellAndUpgrade(page);
-  await shot(page, 'landscape-03-workshop');
+  await page.locator('#close').click();
+  await descend(page, keyboard(page, 'ArrowDown'), 80);
+  await expect(page.locator('#region')).toHaveText('Гранитный пояс');
+  await shot(page, 'landscape-03-granite-belt');
+  await page.keyboard.press('Escape');
   const saved = await readSave(page);
   expect(saved.upgrades.drill).toBe(2);
   expect(saved.achievements.firstSale).toBe(true);
   expect(saved.sorties).toBe(1);
+  expect(saved.y * METERS_PER_TILE).toBeGreaterThanOrEqual(80);
   await page.reload();
   await expect(page.locator('#start')).toHaveText('Продолжить экспедицию');
   await page.locator('#start').click();
   await expect.poll(() => readCredits(page)).toBe(saved.credits);
+  expect(await readDepth(page)).toBe(saved.y * METERS_PER_TILE);
   await page.keyboard.press('KeyJ');
   await expect(page.getByRole('heading', { name: 'Коллекция минералов' })).toBeVisible();
   await expect(page.getByText('Медь', { exact: true })).toBeVisible();
@@ -200,7 +206,10 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
     await expect(page.locator('#scan')).toHaveAttribute('aria-pressed', 'true');
     await shot(page, 'portrait-02-survey', 'device');
     await sellAndUpgrade(page);
-    await shot(page, 'portrait-03-workshop', 'device');
+    await page.locator('#close').tap();
+    await descend(page, await touch(page, client, '.drive-down'), 80);
+    await expect(page.locator('#region')).toHaveText('Гранитный пояс');
+    await shot(page, 'portrait-03-granite-belt', 'device');
 
     await page.evaluate(({ key, snapshot }) => localStorage.setItem(key, snapshot), {
       key: SAVE_KEY, snapshot: encodeSave(deepWorld()),
