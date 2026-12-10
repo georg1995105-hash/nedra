@@ -1,12 +1,14 @@
+import {validExpeditions} from './expeditions.js';
+import { validContracts } from './contracts.js';
 import { ACHIEVEMENTS, LEGACY_RANKS, MAX_LEVEL, METERS_PER_TILE, UPGRADES, createGame, createState } from './game.js';
-import { HEIGHT, LEGACY_BOTTOM, ORES, WIDTH, isValidTile, tileAt } from './world.js';
+import { HEIGHT, OLD_HEIGHT, OLD_WIDTH, X_OFFSET, LEGACY_BOTTOM, ORES, WIDTH, isValidTile, tileAt } from './world.js';
 
 export const SAVE_KEY = 'nedra.save';
 export const BACKUP_KEY = 'nedra.save.backup';
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 const FORMAT = 'nedra';
-const MAX_SAVE_LENGTH = 600_000;
+const MAX_SAVE_LENGTH = 2_000_000;
 const READ_POSITION = new WeakMap();
 
 function checksum(serialized) {
@@ -44,6 +46,7 @@ function validate(state, bottom = HEIGHT - 1) {
   if (!integer(state.depthRecord, state.y * METERS_PER_TILE, bottom * METERS_PER_TILE)) return false;
   if (state.depthRecord % METERS_PER_TILE !== 0) return false;
   if (!['credits', 'soldTotal', 'sorties', 'rescues', 'earned'].every(key => integer(state[key], 0))) return false;
+  if (!validExpeditions(state.expeditions) || !validContracts(state.contracts)) return false;
   if (typeof state.fieldChargeUsed !== 'boolean' || typeof state.supplyUsed !== 'boolean') return false;
 
   const game = createGame(state);
@@ -54,8 +57,18 @@ function validate(state, bottom = HEIGHT - 1) {
 }
 
 function migration(payload, version) {
-  if (version >= 3) return payload;
-  if (!isRecord(payload) || !isRecord(payload.upgrades)) return null;
+  if (version >= 4) return payload;
+  if (!isRecord(payload) || !isRecord(payload.upgrades) || !isRecord(payload.removed) || !integer(payload.x,0,OLD_WIDTH-1)) return null;
+  const removed = {};
+  for (const [key,value] of Object.entries(payload.removed)) {
+    const index = Number(key);
+    if (!integer(index, OLD_WIDTH, OLD_WIDTH*OLD_HEIGHT-1) || String(index)!==key || value!==true) return null;
+    removed[Math.floor(index/OLD_WIDTH)*WIDTH + index%OLD_WIDTH + X_OFFSET] = true;
+  }
+  const contracts = payload.contracts;
+  const shifted = contracts?.active?.kind === 'sector' ? {...contracts,active:{...contracts.active,column:contracts.active.column+X_OFFSET}} : contracts;
+  payload = {...payload,x:payload.x+X_OFFSET,removed,...(contracts ? {contracts:shifted} : {})};
+  if (version === 3) return payload;
   const upgrades = Object.fromEntries(Object.entries(payload.upgrades).map(([id, level]) => [
     id, integer(level, 1, LEGACY_RANKS.length) ? LEGACY_RANKS[level - 1] : undefined,
   ]));
@@ -72,7 +85,7 @@ function inspect(text) {
     if (envelope.checksum !== checksum(JSON.stringify({ version, payload }))) return {};
     if (version > SAVE_VERSION) return { incompatible: true };
     const state = migration(payload, version);
-    return validate(state, version < 3 ? LEGACY_BOTTOM : HEIGHT - 1) ? { state } : {};
+    return validate(state, version < 3 ? LEGACY_BOTTOM : version === 3 ? OLD_HEIGHT - 1 : HEIGHT - 1) ? { state } : {};
   } catch {
     return {};
   }
