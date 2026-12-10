@@ -133,6 +133,8 @@ h1 span { color: var(--accent); margin-left: .035em; }
 }
 @media (max-width: 345px) {
   .drive { grid-template-columns: repeat(3,40px); grid-template-rows: repeat(2,44px); }
+}
+@media (max-width: 375px) {
   .tool-button { padding: 3px 4px; }
   .tool-button span:first-child { display: none; }
 }

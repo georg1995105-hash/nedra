@@ -30,16 +30,18 @@ const content = $('dialog-content');
 const canvas = $('mine');
 const materials = new Image();
 const rig = new Image();
+const ridge = new Image();
 materials.addEventListener('load',() => {
   if (!renderer) return;
   renderer.setMaterials(materials);
   if (isInField) renderer.draw(game,gameTime,scanUntil);
 });
 materials.src = new URL('../assets/geology.webp',import.meta.url);
-rig.addEventListener('load',() => {
+for (const image of [rig,ridge]) image.addEventListener('load',() => {
   if (isInField && renderer) renderer.draw(game,gameTime,scanUntil);
 });
 rig.src = new URL('../assets/rig.webp',import.meta.url);
+ridge.src = new URL('../assets/ridge.webp',import.meta.url);
 let renderer;
 let platform;
 let language = locale(read('language') ?? (navigator.language.startsWith('ru') ? 'ru' : 'en'));
@@ -483,7 +485,7 @@ function start() {
   isInField = true;
   field.hidden = false;
   $('title-screen').hidden = true;
-  renderer ??= createRenderer(canvas,materials,rig);
+  renderer ??= createRenderer(canvas,{ materials,rig,ridge });
   resize();
   updateHud();
   if (loaded.recovered) toast('recovered');

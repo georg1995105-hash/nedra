@@ -1,9 +1,10 @@
-import { biomeAt, HEIGHT, HUB_X, ORES, ROCKS, tileAt, WIDTH } from './core/world.js';
+import { BIOMES, biomeAt, HEIGHT, HUB_X, ORES, ROCKS, tileAt, WIDTH } from './core/world.js';
 
 const TILE = 96;
 const variants = 8;
 const oreIds = Object.keys(ORES);
 const rockIds = Object.keys(ROCKS).filter(id => id !== 'air');
+const strata = BIOMES.map(biome => biome.rock + '/' + biome.secondary);
 
 function random(seed) {
   let bits = seed >>> 0;
@@ -130,7 +131,20 @@ function blit(g, atlas, id, variation, x, y, width, height = width) {
   g.drawImage(atlas.surface, variation * TILE, atlas.rows.get(id) * TILE, TILE, TILE, x, y, width, height);
 }
 
-function sky(g, width, ground, pos, tile, detail) {
+function sky(g, width, ground, pos, tile, detail, ridge) {
+  if (ridge?.naturalWidth) {
+    const aspect = ridge.naturalWidth / ridge.naturalHeight;
+    const imageW = Math.max(width*1.22,ground*aspect);
+    const imageH = imageW/aspect;
+    const shift = Math.max(0,Math.min(imageW-width,(imageW-width)/2+(pos-HUB_X*tile)*.105));
+    g.save();
+    g.beginPath();
+    g.rect(0,0,width,ground);
+    g.clip();
+    g.drawImage(ridge,-shift,ground-imageH,imageW,imageH);
+    g.restore();
+    return;
+  }
   const gradient = g.createLinearGradient(0, 0, 0, Math.max(130, ground));
   gradient.addColorStop(0, '#1e2936');
   gradient.addColorStop(.58, '#777a87');
@@ -257,16 +271,39 @@ function drill(g, x, y, size, visual, time, rig) {
   g.restore();
 }
 
-export function createRenderer(canvas, material, rig) {
+export function createRenderer(canvas, { materials, rig, ridge }) {
   const g = canvas.getContext('2d', { alpha: false });
   if (!g) throw new Error('Canvas 2D context unavailable');
   let rocks;
   let caves;
   function setMaterials(image) {
-    rocks = createAtlas(false,rockIds,(ctx,id,seed) => rockTexture(ctx,id,seed,false,image));
+    rocks = createAtlas(false,[...rockIds,...strata],(ctx,key,seed) => {
+      const [major,minor] = key.split('/');
+      rockTexture(ctx,major,seed,false,image);
+      if (!minor) return;
+      const rand = random(seed*3);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(-2,33+rand()*19);
+      ctx.lineTo(15,27+rand()*10);
+      ctx.lineTo(31,30+rand()*21);
+      ctx.lineTo(45,11+rand()*15);
+      ctx.lineTo(64,14+rand()*22);
+      ctx.lineTo(96,2+rand()*13);
+      ctx.lineTo(101,65+rand()*29);
+      ctx.lineTo(66,78+rand()*9);
+      ctx.lineTo(44,59+rand()*23);
+      ctx.lineTo(22,79+rand()*17);
+      ctx.lineTo(-2,88+rand()*13);
+      ctx.closePath();
+      ctx.clip();
+      ctx.globalAlpha = .84;
+      rockTexture(ctx,minor,seed,false,image);
+      ctx.restore();
+    });
     caves = createAtlas(true,rockIds,(ctx,id,seed) => rockTexture(ctx,id,seed,true,image));
   }
-  setMaterials(material);
+  setMaterials(materials);
   const ores = createAtlas(false, oreIds, oreTexture);
   const motes = [];
   let width = 1, height = 1, dpr = 1, size = 60;
@@ -309,7 +346,7 @@ export function createRenderer(canvas, material, rig) {
     g.setTransform(dpr,0,0,dpr,0,0);
     box(g,0,0,width,height,'#16191a');
     if (ground > 0) {
-      sky(g,width,ground,camera.x*size, size, detail);
+      sky(g,width,ground,camera.x*size,size,detail,ridge);
       station(g,x0+HUB_X*size,ground-1,size,time);
     }
 
@@ -331,7 +368,8 @@ export function createRenderer(canvas, material, rig) {
           blit(g,caves,biome.rock,variation,xx,yy,size+.5);
           continue;
         }
-        blit(g,rocks,rock,variation,xx,yy,size+.5);
+        const material = rock === biome.secondary ? biome.rock + '/' + rock : rock;
+        blit(g,rocks,material,variation,xx,yy,size+.5);
         const distance = Math.hypot(x-visual.x,y-visual.y);
         const visibleOre = tile.ore && (distance < 2.45 ||
           (scanning && distance <= game.stats.scanRadius));

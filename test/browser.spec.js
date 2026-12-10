@@ -210,7 +210,7 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
     await expect(page.locator('#region')).toHaveText('Кристаллический щит');
     await shot(page, 'portrait-04-crystal-shield', 'device');
 
-    for (const [width, height] of [[320, 568], [390, 844], [844, 390], [768, 1024]]) {
+    for (const [width, height] of [[320, 568], [360, 640], [390, 844], [844, 390], [768, 1024]]) {
       await page.setViewportSize({ width, height });
       await expect.poll(() => page.locator('#mine').evaluate(canvas => canvas.getBoundingClientRect().width)).toBe(width);
       const layout = await page.evaluate(() => {
