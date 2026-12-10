@@ -31,17 +31,19 @@ const canvas = $('mine');
 const materials = new Image();
 const rig = new Image();
 const ridge = new Image();
+const station = new Image();
 materials.addEventListener('load',() => {
   if (!renderer) return;
   renderer.setMaterials(materials);
   if (isInField) renderer.draw(game,gameTime,scanUntil);
 });
 materials.src = new URL('../assets/geology.webp',import.meta.url);
-for (const image of [rig,ridge]) image.addEventListener('load',() => {
+for (const image of [rig,ridge,station]) image.addEventListener('load',() => {
   if (isInField && renderer) renderer.draw(game,gameTime,scanUntil);
 });
 rig.src = new URL('../assets/rig.webp',import.meta.url);
 ridge.src = new URL('../assets/ridge.webp',import.meta.url);
+station.src = new URL('../assets/station.webp',import.meta.url);
 let renderer;
 let platform;
 let language = locale(read('language') ?? (navigator.language.startsWith('ru') ? 'ru' : 'en'));
@@ -203,6 +205,7 @@ function consumeEvents() {
     if (event.type !== 'blocked') saveDirty = true;
     switch (event.type) {
       case 'mine':
+        renderer?.burst(event,game.visual);
         toast('mineToast', { name: nameOf(ORES[event.ore]), units: event.units });
         haptic(15);
         audio.cue(event.type);
@@ -216,7 +219,8 @@ function consumeEvents() {
       case 'surface': toast('surfaced'); audio.cue('surface'); flush(); break;
       case 'rescue': toast('rescued', { value: event.lost }); flush(); break;
       case 'achievement': toast('unlocked', { name: nameOf(ACHIEVEMENTS[event.id]), value: event.reward }); audio.cue('achievement'); break;
-      case 'dig': case 'upgrade': case 'sale': audio.cue(event.type); break;
+      case 'dig': renderer?.burst(event,game.visual); audio.cue(event.type); break;
+      case 'upgrade': case 'sale': audio.cue(event.type); break;
     }
   }
 }
@@ -381,6 +385,7 @@ function renderDialog(moveFocus = false) {
     content.append(feedback);
   }
   if (modal === 'base') {
+    content.append(el('p',t('workshopBalance',{value:formatter.format(game.state.credits)}),'workshop-balance'));
     content.append(el('p',t('depotHelp')));
     const manifest = el('div',null,'cargo-list');
     for (const [id, units] of Object.entries(game.state.cargo)) {
@@ -485,7 +490,7 @@ function start() {
   isInField = true;
   field.hidden = false;
   $('title-screen').hidden = true;
-  renderer ??= createRenderer(canvas,{ materials,rig,ridge });
+  renderer ??= createRenderer(canvas,{ materials,rig,ridge,station });
   resize();
   updateHud();
   if (loaded.recovered) toast('recovered');

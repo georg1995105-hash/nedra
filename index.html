@@ -25,9 +25,9 @@
       <header class="telemetry">
         <button type="button" id="pause" class="icon-button site-mark" data-label="pause"><img src="./assets/emblem.svg" width="31" height="31" alt=""><span data-t="brand">НЕДРА</span><small aria-hidden="true">Ⅱ</small></button>
         <div class="telemetry-metric"><span class="metric-name" data-t="depth">Глубина</span><strong id="depth">0 <small>м</small></strong></div>
-        <div class="telemetry-metric gauge"><span class="metric-name" data-t="energy">Энергия</span><strong id="energy" role="meter" aria-valuemin="0">0 / 0</strong><i><b id="energy-bar"></b></i></div>
-        <div class="telemetry-metric gauge"><span class="metric-name" data-t="cargo">Груз</span><strong id="cargo" role="meter" aria-valuemin="0">0 / 0</strong><i><b id="cargo-bar"></b></i></div>
-        <div class="telemetry-metric gauge hull"><span class="metric-name" data-t="hull">Корпус</span><strong id="hull" role="meter" aria-valuemin="0">0 / 0</strong><i><b id="hull-bar"></b></i></div>
+        <div class="telemetry-metric gauge"><span class="metric-name" id="energy-label" data-t="energy">Энергия</span><strong id="energy" role="meter" aria-labelledby="energy-label" aria-valuemin="0">0 / 0</strong><i><b id="energy-bar"></b></i></div>
+        <div class="telemetry-metric gauge"><span class="metric-name" id="cargo-label" data-t="cargo">Груз</span><strong id="cargo" role="meter" aria-labelledby="cargo-label" aria-valuemin="0">0 / 0</strong><i><b id="cargo-bar"></b></i></div>
+        <div class="telemetry-metric gauge hull"><span class="metric-name" id="hull-label" data-t="hull">Корпус</span><strong id="hull" role="meter" aria-labelledby="hull-label" aria-valuemin="0">0 / 0</strong><i><b id="hull-bar"></b></i></div>
         <div class="telemetry-metric wallet"><span class="metric-name" data-t="credits">Кредиты</span><strong id="credits">0</strong></div>
       </header>
       <div class="region"><b></b><span id="region"></span></div>

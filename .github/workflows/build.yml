@@ -27,6 +27,21 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:browser
+      - name: Export and verify gameplay recordings
+        run: |
+          mkdir -p media/videos
+          for device in desktop mobile; do
+            if [ "$device" = desktop ]; then expected=1280x720; else expected=720x1280; fi
+            source="test-results/gameplay/${device}-expedition.webm"
+            target="media/videos/${device}-expedition.mp4"
+            ffmpeg -hide_banner -loglevel error -i "$source" -map 0:v:0 -an -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -movflags +faststart "$target"
+            dimensions=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$target")
+            duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$target")
+            test "$dimensions" = "$expected"
+            awk -v seconds="$duration" 'BEGIN { exit !(seconds >= 8 && seconds <= 25) }'
+            ffmpeg -v error -xerror -i "$target" -f null -
+            printf '%s %s %.2f sec\n' "$device" "$dimensions" "$duration"
+          done
       - name: Save browser evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -37,13 +52,17 @@ jobs:
             playwright-report/
             media/screenshots/
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nedra-gameplay-video
+          path: media/videos/*.mp4
       - name: Package
         run: |
           mkdir -p artifacts
           (cd dist && zip -q -r ../artifacts/nedra-1.0.0.zip .)
           unzip -t artifacts/nedra-1.0.0.zip
           unzip -Z -1 artifacts/nedra-1.0.0.zip | grep -Fx index.html
-          (cd media && zip -q -r ../artifacts/nedra-1.0.0-publisher.zip icon.png cover-ru.jpg cover-en.jpg screenshots)
+          (cd media && zip -q -r ../artifacts/nedra-1.0.0-publisher.zip icon.png cover-ru.jpg cover-en.jpg screenshots videos)
           zip -q artifacts/nedra-1.0.0-publisher.zip README.md docs/*.md
           (cd artifacts && sha256sum *.zip > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4

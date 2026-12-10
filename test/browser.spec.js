@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createGame, createState, METERS_PER_TILE } from '../src/core/game.js';
 import { BACKUP_KEY, SAVE_KEY, decodeSave, encodeSave } from '../src/core/save.js';
 import { HEIGHT, HUB_X, ROCKS, WIDTH, tileAt } from '../src/core/world.js';
@@ -224,12 +225,14 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
       await expect.poll(() => page.locator('#mine').evaluate(canvas => canvas.getBoundingClientRect().width)).toBe(width);
       const layout = await page.evaluate(() => {
         const canvas = document.querySelector('#mine');
-        const metrics = [...document.querySelectorAll('.telemetry-metric strong')].map(node => {
-          const text = document.createRange();
-          text.selectNodeContents(node);
-          const { left, right } = text.getBoundingClientRect();
-          return { left, right };
-        });
+        const metrics = [...document.querySelectorAll('.telemetry-metric strong')]
+          .filter(node => node.getClientRects().length)
+          .map(node => {
+            const text = document.createRange();
+            text.selectNodeContents(node);
+            const { left, right } = text.getBoundingClientRect();
+            return { left, right };
+          });
         const drive = document.querySelector('#drive').getBoundingClientRect();
         const tools = document.querySelector('.field-tools').getBoundingClientRect();
         return {
@@ -407,4 +410,62 @@ test('Chromium render cadence and heap diagnostics during an expedition', async 
   await mkdir(testInfo.outputDir, { recursive: true });
   await writeFile(testInfo.outputPath('chromium-render-metrics.json'), JSON.stringify(diagnostics, null, 2) + '\n');
   console.log('Chromium render metrics', JSON.stringify(diagnostics));
+});
+
+test('record real desktop and touch expeditions from drilling to sale', async ({ browser }, testInfo) => {
+  const exportDir = join(testInfo.project.outputDir, 'gameplay');
+  await mkdir(exportDir, { recursive: true });
+
+  for (const mobile of [false, true]) {
+    const viewport = mobile ? { width: 360, height: 640 } : { width: 1280, height: 720 };
+    const recording = mobile ? { width: 720, height: 1280 } : viewport;
+    const context = await browser.newContext({
+      baseURL: 'http://127.0.0.1:4173',
+      locale: 'ru-RU',
+      viewport,
+      screen: viewport,
+      isMobile: mobile,
+      hasTouch: mobile,
+      deviceScaleFactor: mobile ? 2 : 1,
+      recordVideo: { dir: testInfo.outputPath('raw-video'), size: recording },
+    });
+    const page = await context.newPage();
+    const video = page.video();
+    const errors = watchErrors(page);
+    async function activate(control) {
+      if (mobile) await page.locator(control).tap();
+      else await page.locator(control).click();
+    }
+
+    try {
+      await setSave(page, createState(42), { quality: 'high' });
+      await start(page);
+      await page.waitForTimeout(900);
+
+      const direction = mobile
+        ? await touch(page, await context.newCDPSession(page), '.drive-down')
+        : keyboard(page, 'ArrowDown');
+      await descend(page, direction, 36);
+      await expect(page.locator('#cargo')).not.toHaveAttribute('aria-valuenow', '0');
+      if (mobile) await activate('#scan');
+      else await page.keyboard.press('KeyC');
+      await expect(page.locator('#scan')).toHaveAttribute('aria-pressed', 'true');
+      await page.waitForTimeout(950);
+
+      await activate('#base');
+      await page.waitForTimeout(500);
+      await activate('[data-focus="auto-return"]');
+      await expect.poll(() => readDepth(page)).toBe(0);
+      await page.waitForTimeout(650);
+      await activate('#base');
+      const before = await readCredits(page);
+      await activate('[data-focus="sell"]');
+      await expect(page.getByRole('heading', { name: 'Рейс закрыт' })).toBeVisible();
+      await expect.poll(() => readCredits(page)).toBeGreaterThan(before);
+      await page.waitForTimeout(1150);
+      expect(errors).toEqual([]);
+    } finally { await context.close(); }
+
+    await video.saveAs(join(exportDir, `${mobile ? 'mobile' : 'desktop'}-expedition.webm`));
+  }
 });

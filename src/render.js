@@ -1,10 +1,10 @@
-import { BIOMES, biomeAt, HEIGHT, HUB_X, ORES, ROCKS, tileAt, WIDTH } from './core/world.js';
+import { HUB_X, ORES } from './core/world.js';
+import { drawRig } from './rig.js';
+import { clipCave, createTerrain, grit } from './terrain.js';
 
 const TILE = 96;
 const variants = 8;
 const oreIds = Object.keys(ORES);
-const rockIds = Object.keys(ROCKS).filter(id => id !== 'air');
-const strata = BIOMES.map(biome => biome.rock + '/' + biome.secondary);
 
 function random(seed) {
   let bits = seed >>> 0;
@@ -35,52 +35,6 @@ function line(g, points, color, width = 1) {
 function box(g, x, y, w, h, color) {
   g.fillStyle = color;
   g.fillRect(x, y, w, h);
-}
-
-const index = (x, y) => ((Math.imul(x, 137) ^ Math.imul(y, 391) ^ Math.imul(x * y, 971)) >>> 0) % variants;
-
-function rockTexture(g, rock, seed, background, material) {
-  const { color } = ROCKS[rock];
-  const rand = random(seed);
-  if (material?.naturalWidth) {
-    const materialIndex = rockIds.indexOf(rock);
-    const section = material.naturalWidth / 3;
-    const crop = section * (background ? .90 : .56);
-    const x = (materialIndex % 3) * section + 2 + rand() * (section - crop - 4);
-    const y = Math.floor(materialIndex / 3) * section + 2 + rand() * (section - crop - 4);
-    g.drawImage(material,x,y,crop,crop,0,0,TILE,TILE);
-    box(g,0,0,TILE,TILE,background ? '#101317a8' : color + '29');
-    return;
-  }
-  const base = g.createLinearGradient(0, 0, 18, TILE);
-  base.addColorStop(0, color);
-  base.addColorStop(.55, color);
-  base.addColorStop(1, background ? '#211e1a' : '#36302b');
-  box(g, 0, 0, TILE, TILE, base);
-  for (let i = 0; i < 29; i++) {
-    const x = rand() * 114 - 9;
-    const y = rand() * 112 - 7;
-    const w = 12 + rand() * 40;
-    const h = 4 + rand() * 19;
-    const shade = rand();
-    polygon(g, [[x-w/2,y], [x-w*.24,y-h*.8], [x+w*.31,y-h],
-      [x+w*.58,y+h*.15], [x+w*.2,y+h*.65], [x-w*.18,y+h*.7]],
-    shade > .48 ? 'rgba(0,0,0,.17)' : 'rgba(226,201,164,.09)',
-    'rgba(15,13,12,.23)');
-    line(g, [[x-w/2,y], [x-w*.24,y-h*.8], [x+w*.31,y-h]], 'rgba(217,193,162,.15)');
-  }
-  for (let i = 0; i < 900; i++) {
-    const x = rand() * TILE;
-    const y = rand() * TILE;
-    const size = .35 + rand() * 2.7;
-    box(g, x, y, size, size * .67, rand() > .54 ? '#1714134a' : '#f3dab026');
-  }
-  for (let i = 0; i < 5; i++) {
-    const y = rand() * 104 - 4;
-    line(g, [[-7,y+6], [21,y+3], [36,y+7], [58,y-4], [81,y-2], [103,y-7]], '#14121145', 2);
-    line(g, [[-7,y+7], [21,y+4], [36,y+8], [58,y-3], [81,y-1], [103,y-6]], '#e1cba322', 1);
-  }
-  if (background) box(g, 0, 0, TILE, TILE, '#11141780');
 }
 
 function oreTexture(g, id, seed) {
@@ -125,10 +79,6 @@ function createAtlas(kind, keys, painter) {
     }
   }
   return { surface, rows: new Map(keys.map((key, row) => [key, row])) };
-}
-
-function blit(g, atlas, id, variation, x, y, width, height = width) {
-  g.drawImage(atlas.surface, variation * TILE, atlas.rows.get(id) * TILE, TILE, TILE, x, y, width, height);
 }
 
 function sky(g, width, ground, pos, tile, detail, ridge) {
@@ -214,240 +164,287 @@ function station(g, screenX, ground, size, time) {
   g.restore();
 }
 
-function drill(g, x, y, size, visual, time, rig) {
-  const jig = visual.drilling ? Math.sin(time * 83) * 1.1 : 0;
-  const flip = visual.dx < 0 ? -1 : 1;
-  g.save();
-  g.translate(x, y + jig);
-  g.scale(size / 100, size / 100);
-  if (!visual.dx && visual.dy && (visual.drilling || visual.y > .05)) {
-    g.rotate((visual.dy > 0 ? 1 : -1) * .77);
-  }
-  g.scale(flip, 1);
-  g.fillStyle = '#0909089c';
-  g.beginPath();
-  g.ellipse(-5, 21, 43, 7, 0, 0, Math.PI * 2);
-  g.fill();
-  if (rig?.naturalWidth) {
-    g.drawImage(rig,-48,-28,103,50);
-    g.restore();
+function surfaceStation(g,screenX,ground,size,time,image) {
+  if (!image?.naturalWidth) {
+    station(g,screenX,ground,size,time);
     return;
   }
-  const iron = g.createLinearGradient(0,-14,0,22);
-  iron.addColorStop(0,'#a49d88');
-  iron.addColorStop(.25,'#4e4c42');
-  iron.addColorStop(.58,'#262928');
-  iron.addColorStop(1,'#615a4b');
-  polygon(g, [[-41,9],[-33,0],[22,0],[32,9],[26,21],[-34,21],[-42,15]], iron, '#181918', 2.6);
-  for (let i = 0; i < 7; i++) {
-    g.beginPath();
-    g.arc(-33+i*9,11,4.2,0,Math.PI*2);
-    g.fillStyle = i % 2 ? '#514f43' : '#6e6551';
-    g.fill();
-    g.strokeStyle = '#262725';
-    g.lineWidth = 1.3;
-    g.stroke();
+  const span = size*6.05;
+  const height = span*image.naturalHeight/image.naturalWidth;
+  const x = screenX-span*.435, y = ground-height+size*.06;
+  g.drawImage(image,x,y,span,height);
+  for (const [ox,oy,power] of [[.205,.745,.67],[.35,.67,1],[.52,.675,.83],[.961,.777,.77],[.382,.064,.47]]) {
+    const lampX = x+ox*span, lampY = y+oy*height;
+    const glow = g.createRadialGradient(lampX,lampY,0,lampX,lampY,size*power);
+    glow.addColorStop(0,'#ffd9a45b');
+    glow.addColorStop(.21,'#ffd28c2d');
+    glow.addColorStop(1,'#ffd28c00');
+    box(g,lampX-size,lampY-size,size*2,size*2,glow);
   }
-  for (let i = 0; i < 12; i++) line(g, [[-37+i*5.7,18],[-34+i*5.7,21]], '#ad9f7780', 1);
-  const paint = g.createLinearGradient(0,-29,0,17);
-  paint.addColorStop(0,'#efc477');
-  paint.addColorStop(.43,'#c38d45');
-  paint.addColorStop(1,'#71502a');
-  polygon(g, [[-35,3],[-38,-12],[-28,-18],[-11,-18],[-4,-28],[12,-28],[26,-20],[28,-11],[35,-8],[34,6]], paint, '#3b3023', 2);
-  polygon(g, [[-28,-17],[-12,-17],[-12,-5],[-31,-5]], '#4e4b40', '#252b2a');
-  for (let i = 0; i < 4; i++) line(g, [[-28,-14+i*2],[-15,-14+i*2]], '#91816b', .8);
-  polygon(g, [[-1,-25],[12,-25],[22,-18],[21,-11],[-3,-11]], '#2e4144', '#463c29', 1.6);
-  polygon(g, [[1,-24],[10,-24],[17,-20],[4,-15],[-1,-15]], '#78908a80');
-  line(g, [[7,-25],[7,-12]], '#6d6653', 1);
-  line(g, [[-31,-2],[23,-2],[27,-5]], '#ebbc69aa', 1);
-  box(g, 25,-10,8,4,'#ffecb6');
-  box(g, -35,-8,3,4,'#d79665');
-  polygon(g, [[29,-5],[39,-5],[53,3],[39,13],[29,13]], iron, '#241f19', 1.6);
-  for (let i = 0; i < 4; i++) {
-    const phase = visual.drilling ? (time * 29) % 1 : 0;
-    const offset = (i + phase) * 4;
-    line(g, [[32+offset,-5+offset*.35],[37+offset,3],[32+offset,12-offset*.35]], '#c6b799', 1.7);
+}
+
+function aimAt(visual) {
+  if (visual.dx) return { x:visual.dx,y:0 };
+  if (visual.y < .05 && !visual.drilling) return { x:1,y:0 };
+  return { x:.13,y:visual.dy || 1 };
+}
+
+function ambientLight(g,view,px,py,aim) {
+  const {ground,width,height,size} = view;
+  const underground = Math.max(0,ground);
+  if (ground >= height) return;
+  const dusk = g.createRadialGradient(px+aim.x*size*.32,py+aim.y*size*.14,size*.33,
+    px,py,Math.hypot(width,height)*.58);
+  dusk.addColorStop(0,'#0b141900');
+  dusk.addColorStop(.16,'#0b141917');
+  dusk.addColorStop(.39,'#0c161b64');
+  dusk.addColorStop(.68,'#091117aa');
+  dusk.addColorStop(1,'#070d12eb');
+  box(g,0,underground,width,height-underground,dusk);
+  const reach = size*1.95, ax = px+aim.x*size*.52, ay = py+aim.y*size*.50;
+  const aura = g.createRadialGradient(ax,ay,.035*size,ax,ay,reach);
+  aura.addColorStop(0,'#efaa5c56');
+  aura.addColorStop(.39,'#efae6730');
+  aura.addColorStop(.72,'#e3a26912');
+  aura.addColorStop(1,'#e3a26900');
+  g.save();
+  g.globalCompositeOperation = 'screen';
+  box(g,ax-reach,Math.max(underground,ay-reach),reach*2,reach*2,aura);
+  g.restore();
+}
+
+function headlight(g,view,scene,px,py,aim) {
+  const {size,game} = view;
+  const x = px + aim.x*size*.38;
+  const y = py + aim.y*size*.38 - (aim.y === 0 ? size*.195 : 0);
+  const distance = size*(game.visual.drilling ? 2.45 : 3.27);
+  const angle = Math.atan2(aim.y,aim.x);
+  const inMine = game.visual.y > .26;
+  g.save();
+  if (inMine) clipCave(g,scene,view);
+  g.translate(x,y);
+  g.rotate(angle);
+  g.globalCompositeOperation = 'screen';
+  const spill = g.createLinearGradient(0,0,distance,0);
+  spill.addColorStop(0,'#ffd8a363');
+  spill.addColorStop(.24,'#edb97469');
+  spill.addColorStop(.59,'#dfa26134');
+  spill.addColorStop(1,'#d58b5500');
+  for (const [aperture,alpha] of [[.54,.26],[.394,.47],[.245,.72]]) {
+    g.globalAlpha = alpha;
+    const end = distance*aperture;
+    g.beginPath();
+    g.moveTo(-size*.03,-size*.048);
+    g.bezierCurveTo(distance*.18,-end*.29,distance*.68,-end*.77,distance,-end);
+    g.quadraticCurveTo(distance+size*.16,0,distance,end);
+    g.bezierCurveTo(distance*.7,end*.77,distance*.18,end*.29,-size*.03,size*.046);
+    g.closePath();
+    g.fillStyle = spill;
+    g.fill();
+  }
+  if (inMine && view.detail) {
+    for (let i = 0; i < 10; i++) {
+      const along = (grit(i,307,5)+view.time*(.035+grit(i,19,4)*.03))%1;
+      const across = (grit(i,519,6)-.5)*along*distance*.69 + Math.sin(view.time*1.4+i)*size*.04;
+      g.globalAlpha = Math.sin(along*Math.PI)*(.19+grit(i,11,8)*.22);
+      g.fillStyle = '#ffdbac';
+      g.beginPath();
+      g.arc(along*distance,across,.45+grit(i,15,12)*1.12,0,Math.PI*2);
+      g.fill();
+    }
   }
   g.restore();
 }
 
-export function createRenderer(canvas, { materials, rig, ridge }) {
-  const g = canvas.getContext('2d', { alpha: false });
-  if (!g) throw new Error('Canvas 2D context unavailable');
-  let rocks;
-  let caves;
-  function setMaterials(image) {
-    rocks = createAtlas(false,[...rockIds,...strata],(ctx,key,seed) => {
-      const [major,minor] = key.split('/');
-      rockTexture(ctx,major,seed,false,image);
-      if (!minor) return;
-      const rand = random(seed*3);
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(-2,33+rand()*19);
-      ctx.lineTo(15,27+rand()*10);
-      ctx.lineTo(31,30+rand()*21);
-      ctx.lineTo(45,11+rand()*15);
-      ctx.lineTo(64,14+rand()*22);
-      ctx.lineTo(96,2+rand()*13);
-      ctx.lineTo(101,65+rand()*29);
-      ctx.lineTo(66,78+rand()*9);
-      ctx.lineTo(44,59+rand()*23);
-      ctx.lineTo(22,79+rand()*17);
-      ctx.lineTo(-2,88+rand()*13);
-      ctx.closePath();
-      ctx.clip();
-      ctx.globalAlpha = .84;
-      rockTexture(ctx,minor,seed,false,image);
-      ctx.restore();
-    });
-    caves = createAtlas(true,rockIds,(ctx,id,seed) => rockTexture(ctx,id,seed,true,image));
+function fracture(g,view) {
+  const visual = view.game.visual;
+  if (!visual.drilling || visual.progress < .1) return;
+  const {x0,y0,size,time} = view;
+  const {targetX:x,targetY:y,progress,dx,dy} = visual;
+  const cx = x0+(x-dx*.29)*size, cy = y0+(y-dy*.31)*size;
+  const root = size*(.14+progress*.29);
+  g.save();
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  for (let i = 0; i < 6; i++) {
+    const angle = i*Math.PI/3+grit(x,y,180+i)*.59;
+    const len = root*(.49+grit(x,y,160+i)*.58);
+    const x2 = cx + Math.cos(angle)*len;
+    const y2 = cy + Math.sin(angle)*len;
+    const points = [[cx,cy],[cx+(x2-cx)*.41-2,cy+(y2-cy)*.38+1],[x2,y2]];
+    line(g,points,'#130f0dd7',1+progress*2.35);
+    line(g,points.map(([x,y]) => [x,y+1.6]),'#f2c08a47',.8+progress*.48);
   }
-  setMaterials(materials);
-  const ores = createAtlas(false, oreIds, oreTexture);
-  const motes = [];
-  let width = 1, height = 1, dpr = 1, size = 60;
-  let nextPuff = 0;
+  const heat = g.createRadialGradient(cx,cy,0,cx,cy,size*.61);
+  heat.addColorStop(0,`rgba(255,182,91,${.16+Math.sin(time*47)*.075})`);
+  heat.addColorStop(.45,'#e6a96715');
+  heat.addColorStop(1,'#e6a96700');
+  g.globalCompositeOperation = 'screen';
+  box(g,cx-size*.62,cy-size*.62,size*1.24,size*1.24,heat);
+  g.restore();
+}
+
+function survey(g,view,scene,px,py) {
+  if (!view.scanning) return;
+  const {game,time,size,x0,y0} = view;
+  const radius = game.stats.scanRadius * size;
+  g.save();
+  g.beginPath();
+  g.arc(px,py,radius,0,2*Math.PI);
+  g.strokeStyle = '#e8d0a079';
+  g.lineWidth = 1;
+  g.setLineDash([6,8]);
+  g.lineDashOffset = -time*9;
+  g.stroke();
+  g.setLineDash([]);
+  for (const {x,y,ore,richness} of scene.ores) {
+    if (Math.hypot(x-game.visual.x,y-game.visual.y) > game.stats.scanRadius) continue;
+    const cx = x0+x*size, cy = y0+y*size;
+    const color = ORES[ore].color;
+    const mark = richness > 1 ? 8 : 6;
+    polygon(g,[[cx,cy-mark],[cx+mark,cy],[cx,cy+mark],[cx-mark,cy]],'#0a1012cf',color,1.45);
+    if (richness > 1) box(g,cx-1,cy-1,2,2,color);
+  }
+  g.restore();
+}
+
+function spawnDebris(particles,x,y,dx,dy,count,kind,color,limit) {
+  for (let i = 0; i < count; i++) {
+    const spread = Math.random()-.5;
+    const impulse = .35+Math.random()*1.75;
+    const life = kind === 'dust' ? .64+Math.random()*.55 : .24+Math.random()*.59;
+    particles.push({
+      x:x + (Math.random()-.5)*.24,
+      y:y + (Math.random()-.5)*.19,
+      dx:(-dx*impulse-dy*spread*2.5)*(kind === 'dust' ? .32 : 1),
+      dy:(-dy*impulse+dx*spread*2.5-.3)*(kind === 'dust' ? .45 : 1),
+      life, fullLife:life, kind, color,
+      size:.45+Math.random()*2.9,
+      spin:(Math.random()-.5)*11,
+      angle:Math.random()*6.3,
+    });
+  }
+  if (particles.length > limit) particles.splice(0,particles.length-limit);
+}
+
+function showDebris(g,particles,view,delta) {
+  const {x0,y0,size} = view;
+  for (let i = particles.length-1; i >= 0; i--) {
+    const particle = particles[i];
+    particle.life -= delta;
+    if (particle.life <= 0) { particles.splice(i,1); continue; }
+    particle.x += particle.dx*delta;
+    particle.y += particle.dy*delta;
+    particle.dy += delta*(particle.kind === 'dust' ? -.045 : 2);
+    particle.angle += particle.spin*delta;
+    const remaining = particle.life/particle.fullLife;
+    const x = x0+particle.x*size, y = y0+particle.y*size;
+    if (particle.kind === 'spark') {
+      g.globalAlpha = remaining*.94;
+      line(g,[[x,y],[x-particle.dx*size*.078,y-particle.dy*size*.078]],particle.color,particle.size*.49+.45);
+    } else if (particle.kind === 'dust') {
+      const radius = (2.35+particle.size*1.3)*(1.79-remaining)*size/67;
+      g.globalAlpha = remaining*.30;
+      const fog = g.createRadialGradient(x,y,0,x,y,radius);
+      fog.addColorStop(0,particle.color);
+      fog.addColorStop(1,particle.color+'00');
+      box(g,x-radius,y-radius,radius*2,radius*2,fog);
+    } else {
+      g.globalAlpha = Math.min(1,remaining*1.8);
+      const shard = particle.size*size/65;
+      g.save();
+      g.translate(x,y);
+      g.rotate(particle.angle);
+      polygon(g,[[-shard,0],[.12*shard,-shard],[shard,.15*shard],[0,.78*shard]],particle.color,'#251d1880',.58);
+      g.restore();
+    }
+  }
+  g.globalAlpha = 1;
+}
+
+export function createRenderer(canvas,{ materials,rig,ridge,station:headframe }) {
+  const g = canvas.getContext('2d',{alpha:false});
+  if (!g) throw new Error('Canvas 2D context unavailable');
+  const ores = createAtlas(false,oreIds,oreTexture);
+  const terrain = createTerrain(g,materials,ores);
+  const particles = [];
+  let width = 1, height = 1, dpr = 1, size = 56;
   let quality = 'high';
   let camera = null;
   let lastTime = 0;
+  let nextPuff = 0;
 
   function resize(mode = quality) {
     quality = mode;
     const bounds = canvas.getBoundingClientRect();
-    width = Math.max(1, bounds.width);
-    height = Math.max(1, bounds.height);
-    dpr = quality === 'low' ? 1 : Math.min(devicePixelRatio || 1, 1.65, Math.sqrt(2700000 / (width * height)));
-    size = Math.round(Math.max(38, Math.min(83, width / (width < 560 ? 8.6 : 16), height / (height < 470 ? 5.2 : 8.6))));
-    canvas.width = Math.ceil(width * dpr);
-    canvas.height = Math.ceil(height * dpr);
+    width = Math.max(1,bounds.width);
+    height = Math.max(1,bounds.height);
+    dpr = quality === 'low' ? 1 : Math.min(devicePixelRatio || 1,1.68,Math.sqrt(2700000/(width*height)));
+    const columns = width < 610 ? 7.25 : 14.3;
+    size = Math.round(Math.max(38,Math.min(96,width/columns,height/(height < 470 ? 4.85 : 8.15))));
+    canvas.width = Math.ceil(width*dpr);
+    canvas.height = Math.ceil(height*dpr);
+    terrain.resize(width,height);
     camera = null;
   }
 
-  function draw(game, time, scanUntil = 0) {
-    const { state, visual } = game;
-    const delta = Math.min(.05, Math.max(time - lastTime, 0));
-    lastTime = time;
+  function burst(event,visual) {
     const detail = quality === 'high';
-    camera ??= { x: visual.x, y: visual.y };
-    if (Math.abs(camera.x - visual.x) + Math.abs(camera.y - visual.y) > 6) {
-      camera.x = visual.x;
-      camera.y = visual.y;
-      motes.length = 0;
+    const limit = detail ? 104 : 50;
+    const {x,y,tile,ore} = event;
+    const ox = x-visual.dx*.33, oy = y-visual.dy*.35;
+    spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 11 : 6,
+      'chip',ore ? ORES[ore].color : '#ac8968',limit);
+    spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 6 : 3,'dust','#ae8763',limit);
+    if (tile.rock !== 'loam' || ore) {
+      spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 7 : 3,'spark',ore ? ORES[ore].color : '#ffd28c',limit);
     }
-    camera.x += (visual.x - camera.x) * (1 - Math.exp(-11 * delta));
-    camera.y += (visual.y - camera.y) * (1 - Math.exp(-11 * delta));
-    const x0 = Math.round(width * .50 - camera.x * size);
-    const y0 = Math.round(height * (width <= 600 ? .46 : .47) - camera.y * size);
-    const px = x0 + visual.x * size;
-    const py = y0 + visual.y * size;
-    const ground = y0 + size / 2;
-
-    g.setTransform(dpr,0,0,dpr,0,0);
-    box(g,0,0,width,height,'#16191a');
-    if (ground > 0) {
-      sky(g,width,ground,camera.x*size,size,detail,ridge);
-      station(g,x0+HUB_X*size,ground-1,size,time);
-    }
-
-    const startX = Math.floor((-x0) / size - .5);
-    const endX = Math.ceil((width - x0) / size + .5);
-    const startY = Math.max(1, Math.floor((-y0) / size - .5));
-    const endY = Math.ceil((height - y0) / size + .5);
-    const scanning = scanUntil > time;
-    for (let y = startY; y <= endY; y++) {
-      const biome = biomeAt(y);
-      for (let x = startX; x <= endX; x++) {
-        const xx = x0 + (x-.5) * size;
-        const yy = y0 + (y-.5) * size;
-        const variation = index(x,y);
-        const tile = tileAt(state,x,y);
-        const boundary = x < 0 || x >= WIDTH || y >= HEIGHT;
-        const rock = boundary ? biome.rock : tile.rock;
-        if (rock === 'air') {
-          blit(g,caves,biome.rock,variation,xx,yy,size+.5);
-          continue;
-        }
-        const material = rock === biome.secondary ? biome.rock + '/' + rock : rock;
-        blit(g,rocks,material,variation,xx,yy,size+.5);
-        const distance = Math.hypot(x-visual.x,y-visual.y);
-        const visibleOre = tile.ore && (distance < 2.45 ||
-          (scanning && distance <= game.stats.scanRadius));
-        if (visibleOre) blit(g,ores,tile.ore,variation,xx,yy,size+.5);
-        if (boundary) { box(g,xx,yy,size+.5,size+.5,'#1213157f'); continue; }
-        if (y === 1 || tileAt(state,x,y-1).rock === 'air') {
-          polygon(g,[[xx,yy],[xx+size,yy],[xx+size,yy+size*.09],[xx+size*.75,yy+size*.16],
-            [xx+size*.54,yy+size*.09],[xx+size*.27,yy+size*.15],[xx,yy+size*.1]], '#e6c6a337');
-          line(g,[[xx,yy+1],[xx+size*.28,yy+2],[xx+size*.54,yy+1],[xx+size*.76,yy+3],[xx+size,yy+1]],'#e5c7a687',y === 1 ? 2 : 1);
-        }
-        if (x > 0 && tileAt(state,x-1,y).rock === 'air') box(g,xx,yy,4,size,'#c4a88f35');
-        if (x < WIDTH-1 && tileAt(state,x+1,y).rock === 'air') box(g,xx+size-5,yy,5,size,'#100e0d70');
-        if (y+1 < HEIGHT && tileAt(state,x,y+1).rock === 'air') box(g,xx,yy+size-5,size,5,'#100e0db0');
-        if (visual.drilling && visual.targetX === x && visual.targetY === y) {
-          line(g, [[xx+size*.17,yy+size*.59],[xx+size*.40,yy+size*.31],[xx+size*.51,yy+size*.50],[xx+size*.76,yy+size*.34]], '#181512cb', 1+visual.progress*3);
-        }
-      }
-    }
-    if (ground < height) {
-      const light = g.createRadialGradient(px,py,0,px,py, Math.max(width,height)*.77);
-      light.addColorStop(0,'#11151700');
-      light.addColorStop(.16,'#11151718');
-      light.addColorStop(.44,'#11151775');
-      light.addColorStop(1,'#0d1013dc');
-      box(g,0,Math.max(0,ground),width,height,light);
-      const beamX = px + (visual.dx || .05)*size*1.05;
-      const beamY = py + visual.dy*size*.85;
-      const beam = g.createRadialGradient(beamX,beamY,0,beamX,beamY,size*2.35);
-      beam.addColorStop(0,'#ffc06c52');
-      beam.addColorStop(.3,'#f3bf6532');
-      beam.addColorStop(1,'#eeb35e00');
-      g.globalCompositeOperation = 'screen';
-      box(g,beamX-size*2.4,beamY-size*2.4,size*4.8,size*4.8,beam);
-      g.globalCompositeOperation = 'source-over';
-    }
-
-    if (scanning) {
-      const radius = game.stats.scanRadius * size;
-      g.beginPath();
-      g.arc(px,py,radius,0,2*Math.PI);
-      g.strokeStyle = '#edd7aa75';
-      g.lineWidth = 1;
-      g.setLineDash([6,8]);
-      g.stroke();
-      g.setLineDash([]);
-      for (let y = startY; y <= endY; y++) {
-        for (let x = startX; x <= endX; x++) {
-          if (Math.hypot(x-visual.x,y-visual.y) > game.stats.scanRadius) continue;
-          const tile = tileAt(state,x,y);
-          if (!tile.ore) continue;
-          const cx = x0 + x * size, cy = y0 + y * size;
-          polygon(g,[[cx,cy-8],[cx+8,cy],[cx,cy+8],[cx-8,cy]],'#24211c', ORES[tile.ore].color, 1.8);
-          if (tile.richness > 1) box(g,cx-1,cy-1,2,2,ORES[tile.ore].color);
-        }
-      }
-    }
-
-    if (visual.drilling && time > nextPuff) {
-      nextPuff = time + (detail ? .036 : .09);
-      motes.push({ x: visual.x + visual.dx*.61, y: visual.y + visual.dy*.61, dx: -visual.dx*.9+(Math.random()-.5), dy: -visual.dy*.5+(Math.random()-.57), life: .42, spark: Math.random() > .51 });
-    }
-    for (let i = motes.length-1; i >= 0; i--) {
-      const p = motes[i];
-      p.life -= delta;
-      if (p.life <= 0) { motes.splice(i,1); continue; }
-      p.x += p.dx * delta; p.y += p.dy * delta; p.dy += 1.1 * delta;
-      g.globalAlpha = p.life * (p.spark ? 2 : 1.3);
-      if (p.spark) line(g,[[x0+p.x*size,y0+p.y*size],[x0+(p.x-p.dx*.06)*size,y0+(p.y-p.dy*.06)*size]],'#ffca75',1.55);
-      else {
-        g.beginPath();
-        g.arc(x0+p.x*size,y0+p.y*size,2+(1-p.life)*6,0,Math.PI*2);
-        g.fillStyle = '#ad9175';
-        g.fill();
-      }
-    }
-    g.globalAlpha = 1;
-    drill(g,px,py + (visual.y < .5 ? size*.26*(1-visual.y*2) : 0),size*.92,visual,time,rig);
   }
 
-  return { resize, draw, setMaterials };
+  function draw(game,time,scanUntil = 0) {
+    const {visual} = game;
+    const delta = Math.min(.09,Math.max(time-lastTime,0));
+    lastTime = time;
+    const aim = aimAt(visual);
+    const detail = quality === 'high';
+    camera ??= {x:visual.x,y:visual.y};
+    if (Math.abs(camera.x-visual.x)+Math.abs(camera.y-visual.y) > 5.5) {
+      camera = {x:visual.x,y:visual.y};
+      particles.length = 0;
+    }
+    const follow = 1-Math.exp(-11*delta);
+    camera.x += (visual.x+aim.x*.19-camera.x)*follow;
+    camera.y += (visual.y+aim.y*.13-camera.y)*follow;
+    const x0 = Math.round(width*.50-camera.x*size);
+    const y0 = Math.round(height*(width < 610 ? .47 : .48)-camera.y*size);
+    const px = x0+visual.x*size, py = y0+visual.y*size;
+    const ground = y0+size*.54;
+    const view = {width,height,size,x0,y0,ground,time,detail,game,scanning:scanUntil > time};
+
+    g.setTransform(dpr,0,0,dpr,0,0);
+    box(g,0,0,width,height,'#151c22');
+    if (ground > 0) {
+      sky(g,width,ground+size*.065,camera.x*size,size,detail,ridge);
+      surfaceStation(g,x0+HUB_X*size,ground-1,size,time,headframe);
+    }
+    const scene = terrain.draw(view);
+    ambientLight(g,view,px,py,aim);
+    const rigY = py+size*.16*(1-Math.min(1,visual.y*2));
+    headlight(g,view,scene,px,rigY,aim);
+    fracture(g,view);
+    if (visual.drilling && time > nextPuff) {
+      nextPuff = time+(detail ? .033 : .084);
+      const cx = visual.x+aim.x*.69, cy = visual.y+aim.y*.68;
+      const color = grit(Math.floor(time*100),game.state.y) > .44 ? '#ffcc84' : '#ffe4ba';
+      spawnDebris(particles,cx,cy,aim.x,aim.y,detail ? 2 : 1,'spark',color,detail ? 104 : 50);
+      if (detail || Math.floor(time*10)%2) {
+        spawnDebris(particles,cx,cy,aim.x,aim.y,1,'dust','#b78d69',detail ? 104 : 50);
+      }
+    }
+    showDebris(g,particles,view,delta);
+    survey(g,view,scene,px,py);
+    drawRig(g,{x:px,y:rigY,size,visual,time,rig});
+  }
+
+  return {resize,draw,burst,setMaterials:terrain.setMaterials};
 }
