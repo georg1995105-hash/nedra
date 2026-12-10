@@ -77,6 +77,7 @@ export function createAudio() {
     switch (event) {
       case 'mine': tone(554,0,.15,.086); tone(831,.065,.17,.066); break;
       case 'dig': tone(88,0,.075,.056,'triangle'); break;
+      case 'water': tone(160,0,.18,.028,'sine'); tone(95,.08,.24,.023,'sine'); break;
       case 'scan': tone(350,0,.19,.043,'sine'); tone(700,.08,.28,.036,'sine'); break;
       case 'blocked': tone(147,0,.17,.047); break;
       case 'sale': case 'upgrade': case 'achievement':

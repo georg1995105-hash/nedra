@@ -1,8 +1,9 @@
+import {expeditionSites,nearestSite,researchBonus} from './core/expeditions.js';
 import { ACHIEVEMENTS, createGame, DRILL_CLASS_RANKS, MAX_LEVEL, METERS_PER_TILE, UPGRADES } from './core/game.js';
+import { activeContract, offersFor, acceptContract, cancelContract } from './core/contracts.js';
 import { loadGame, saveGame } from './core/save.js';
-import { BIOMES, biomeAt, HEIGHT, ORES, ROCKS, tileAt, WIDTH } from './core/world.js';
+import { BIOMES, biomeAt, HEIGHT, HUB_X, ORES, ROCKS, tileAt, waterAt, WIDTH } from './core/world.js';
 import { createAudio } from './audio.js';
-import { attachJoystick } from './joystick.js';
 import { translator } from './locale.js';
 import { createPlatform } from './platform.js';
 import { createRenderer } from './render.js';
@@ -65,6 +66,8 @@ let busy = false;
 let frame = 0;
 let lastFrame = 0;
 let lastDraw = 0;
+let lastHud = 0;
+let renderCost = 0;
 let gameTime = 0;
 let slowFrames = 0;
 let scanUntil = 0;
@@ -133,8 +136,9 @@ function toast(key, fields) {
 
 function updateNotice(now = performance.now()) {
   const notice = $('notice');
-  notice.hidden = !noticeText || now >= noticeUntil;
-  if (!notice.hidden) {
+  const hidden = !noticeText || now >= noticeUntil;
+  if (notice.hidden !== hidden) notice.hidden = hidden;
+  if (!hidden) {
     const message = t(noticeText.key, noticeText.fields);
     if (notice.textContent !== message) notice.textContent = message;
   }
@@ -183,7 +187,11 @@ function updateDrive() {
 
 function clearControls() {
   held.clear();
-  joystick.reset();
+  for (const [id,node] of drivePointers) {
+    if (node.hasPointerCapture(id)) node.releasePointerCapture(id);
+  }
+  drivePointers.clear();
+  drive.removeAttribute('data-active');
   if (swipe && canvas.hasPointerCapture(swipe.id)) canvas.releasePointerCapture(swipe.id);
   swipe = null;
   updateDrive();
@@ -233,7 +241,13 @@ function consumeEvents() {
         value: event.lost, credits: formatter.format(event.compensation),
       }); flush(); break;
       case 'achievement': toast('unlocked', { name: nameOf(ACHIEVEMENTS[event.id]), value: event.reward }); audio.cue('achievement'); break;
+      case 'water': audio.cue('water'); break;
       case 'dig': renderer?.burst(event,game.visual); audio.cue(event.type); break;
+      case 'siteFound': toast('siteFound',{name:nameOf(event.site)}); audio.cue('achievement'); flush(); break;
+      case 'siteDelivered': toast('siteDelivered',{name:nameOf(event.site),value:formatter.format(event.site.reward)}); audio.cue('achievement'); flush(); break;
+      case 'contractAccepted': toast('contractAccepted'); flush(); break;
+      case 'contractCancelled': toast('contractCancelled'); flush(); break;
+      case 'contractCompleted': toast('contractCompleted',{value:formatter.format(event.reward)}); audio.cue('achievement'); flush(); break;
       case 'upgrade': case 'sale': audio.cue(event.type); break;
     }
   }
@@ -264,18 +278,21 @@ function currentTask() {
   }
   const bottom = (HEIGHT-1)*METERS_PER_TILE;
   if (state.depthRecord < bottom) return ['deepTask','deepHelp',{ value:nextBiome ? nextBiome.from * METERS_PER_TILE : bottom }];
-  if (!state.achievements.masterCatalog) return ['completeTask','completeHelp'];
+  if (!state.achievements.horizonCatalog) return ['completeTask','completeHelp'];
   if (Object.values(state.upgrades).some(rank => rank < MAX_LEVEL)) return ['maxWorkshopTask','maxWorkshopHelp'];
+  if (expeditionSites(state.seed).some(s=>state.expeditions?.[s.id]!=='complete')) return ['expeditionTask','expeditionHelp'];
   return ['allGoalsTask','journalHelp'];
 }
 
 function surveyMessage() {
   const {state,stats} = game;
   const range = stats.scanRadius;
-  const key = `${state.x},${state.y},${range},${stats.drill},${language}`;
+  const contract = activeContract(state);
+  const key = `${state.x},${state.y},${state.soldTotal},${range},${stats.drill},${language},${state.contracts?.serial ?? ''},${contract?.kind ?? ''},${contract?.progress ?? ''},${JSON.stringify(state.expeditions??{})}`;
   if (surveyCache?.key === key) return surveyCache.message;
   let best = null;
   let score = 0;
+  let contractMatch = false;
   for (let y = Math.max(1,state.y-range); y < Math.min(HEIGHT,state.y+range+1); y++) {
     for (let x = Math.max(0,state.x-range); x < Math.min(WIDTH,state.x+range+1); x++) {
       const dx = x-state.x, dy = y-state.y;
@@ -283,10 +300,12 @@ function surveyMessage() {
       if (distance > range) continue;
       const tile = tileAt(state,x,y);
       if (!tile.ore || ROCKS[tile.rock].drill > stats.drill) continue;
+      const matches = contract?.kind === 'ore' && contract.ore === tile.ore && contract.progress < contract.target;
       const value = ORES[tile.ore].value*tile.richness/(1+distance*.09);
-      if (value <= score) continue;
+      if (contractMatch && !matches || matches === contractMatch && value <= score) continue;
       score = value;
-      best = {dx,dy,distance,ore:tile.ore};
+      contractMatch = matches;
+      best = {dx,dy,distance,ore:tile.ore,richness:tile.richness};
     }
   }
   let message = t('scanTip');
@@ -296,6 +315,22 @@ function surveyMessage() {
     message = t('surveyDeposit',{
       name:nameOf(ORES[best.ore]), arrow:bearing[index], distance:Math.ceil(best.distance*METERS_PER_TILE),
     });
+    if (best.richness >= 3) message += ' · '+t('richDeposit',{units:best.richness});
+    if (contractMatch) message += ' · '+t('contractRequestedOre');
+  }
+  if (contract?.kind === 'sector' && contract.progress < contract.target) {
+    const dx = contract.column < HUB_X ? Math.min(0,contract.column-state.x) : Math.max(0,contract.column-state.x);
+    const dy = Math.max(0,contract.target/METERS_PER_TILE-state.y);
+    const bearing = ['→','↘','↓','↙','←','↖','↑','↗'];
+    const index = (Math.round(Math.atan2(dy,dx)*4/Math.PI)+8)%8;
+    message += ' · '+t('contractBearing',{arrow:bearing[index],distance:Math.ceil(Math.hypot(dx,dy)*METERS_PER_TILE)});
+  }
+  const site = nearestSite(state,stats.drill);
+  if(site && state.soldTotal>0 && contract?.kind !== 'sector'){
+    const dx=site.x-state.x,dy=site.y-state.y;
+    const arrows=['→','↘','↓','↙','←','↖','↑','↗'];
+    const index=(Math.round(Math.atan2(dy,dx)*4/Math.PI)+8)%8;
+    message += ' · '+t('siteBearing',{arrow:arrows[index],distance:Math.ceil(Math.hypot(dx,dy)*METERS_PER_TILE)});
   }
   surveyCache = {key,message};
   return message;
@@ -304,7 +339,8 @@ function surveyMessage() {
 function updateHud() {
   const { state, stats } = game;
   const scanActive = gameTime < scanUntil;
-  const displayed = [state.y,Math.ceil(state.energy),Math.ceil(state.hull),game.cargoCount,state.credits,
+  const inWater = waterAt(state,state.x,state.y);
+  const displayed = [state.y,inWater,Math.ceil(state.energy),Math.ceil(state.hull),game.cargoCount,state.credits,
     state.depthRecord,state.soldTotal,state.upgrades.drill,game.returning,game.onSurface,
     scanActive,scanActive ? state.x : null,compactControls.matches,quality,language];
   const signature = displayed.join('|');
@@ -312,6 +348,9 @@ function updateHud() {
   previousHud = signature;
   const zone = biomeAt(state.y);
   $('region').textContent = nameOf(zone);
+  $('water-status').hidden=!inWater;
+  $('water-status').textContent='· '+t('waterZone');
+  $('region').parentElement.toggleAttribute('data-water',inWater);
   $('depth').textContent = `${formatter.format(state.y * METERS_PER_TILE)} ${t('meter')}`;
   $('credits').textContent = formatter.format(state.credits);
   for (const [label, raw, max] of [
@@ -336,8 +375,9 @@ function updateHud() {
     $('scan-legend').textContent = hint;
     $('brief-scan').textContent = hint;
   }
+  $('brief').hidden = ['deepTask','allGoalsTask'].includes(title) && !scanActive;
   $('brief-label').textContent = t('task');
-  $('brief-title').textContent = t(title,detail);
+  $('brief-title').textContent = t(['deepTask','allGoalsTask'].includes(title) && scanActive ? 'scan' : title,detail);
   $('brief-detail').textContent = t(help,detail);
   const base = $('base');
   const action = game.returning ? 'stop' : game.onSurface ? (game.cargoCount ? 'sell' : 'workshop') : 'climb';
@@ -360,18 +400,21 @@ function loop(now) {
   game.tick(delta, [...held.values()].at(-1) ?? noDirection);
   consumeEvents();
   if (saveElapsed >= 2.5) { saveElapsed = 0; flush(); }
-  updateHud();
-  updateNotice(now);
+  // Telemetry is human-readable at 15 Hz; movement and drawing remain independent.
+  if (now-lastHud >= 64) { lastHud=now; updateHud(); updateNotice(now); }
   const visual = game.visual;
   audio.engine(visual.drilling, visual.progress > 0);
   const drawInterval = quality === 'low' ? 1000/31 : visual.progress > 0 ? 0 : 1000/31;
   if (now - lastDraw >= drawInterval) {
     lastDraw = now;
+    const started = performance.now();
     renderer.draw(game,gameTime,scanUntil);
+    const cost = performance.now()-started;
+    renderCost = renderCost ? renderCost*.9+cost*.1 : cost;
   }
   if (qualityPref === 'auto' && quality === 'high' && rawDelta > 0) {
-    slowFrames = rawDelta > .031 ? slowFrames + 1 : Math.max(0, slowFrames - .33);
-    if (slowFrames > 48) { quality = 'low'; renderer.resize(quality); }
+    slowFrames = rawDelta > .031 || renderCost > 20 ? slowFrames + 1 : Math.max(0, slowFrames - .5);
+    if (slowFrames > 20) { quality = 'low'; renderCost=0; renderer.resize(quality); }
   }
   frame = requestAnimationFrame(loop);
 }
@@ -384,6 +427,7 @@ function setModal(value, opener) {
   backdrop.hidden = !modal;
   for (const element of field.children) if (element !== backdrop) element.inert = Boolean(modal);
   syncActivity();
+  updateHud(); // Commit the latest telemetry before opening a paused dialog.
   renderDialog(old !== modal);
   if (!modal && old) resetFocus.get('modal')?.focus();
 }
@@ -472,6 +516,40 @@ async function reward(type) {
   renderDialog();
 }
 
+function contractDetails(contract) {
+  if (!contract) return '';
+  const args = { target:formatter.format(contract.target), progress:formatter.format(contract.progress),
+    ore:contract.ore ? nameOf(ORES[contract.ore]) : '',
+    side:contract.column < HUB_X ? t('contractWest') : t('contractEast'),
+    distance:formatter.format(Math.abs((contract.column ?? HUB_X)-HUB_X)*METERS_PER_TILE) };
+  return t(contract.kind === 'survey' ? 'contractSurveyGoal' :
+    contract.kind === 'sector' ? 'contractSectorGoal' :
+    contract.kind === 'ore' ? 'contractOreGoal' : 'contractHaulGoal',args);
+}
+
+function contractSummary() {
+  const active = activeContract(game.state);
+  const title = active ? contractDetails(active) : t('contractNone');
+  const progress = active ? t('contractProgress',{progress:formatter.format(active.progress),target:formatter.format(active.target)}) : '';
+  addRow(t('contracts'),[title,progress].filter(Boolean).join(' · '),
+    button(t('contractOpen'),() => setModal('contracts'),'secondary',false,'contracts'));
+}
+
+function expeditionSummary(){
+  const {state,stats}=game;
+  const sites=expeditionSites(state.seed);
+  const completed=sites.filter(s=>state.expeditions?.[s.id]==='complete').length;
+  content.append(el('h3',t('expeditionTitle',{done:completed,total:sites.length})));
+  content.append(el('p',t('expeditionHelp')));
+  content.append(el('p',t('researchBonus',{bonus:researchBonus(state)}),'workshop-balance'));
+  for(const site of sites){
+    const status=state.expeditions?.[site.id];
+    if(!status && site.rank>stats.drill)continue;
+    const details=t('siteLocation',{depth:site.y*METERS_PER_TILE,distance:Math.abs(site.x-HUB_X)*METERS_PER_TILE,side:site.x<HUB_X?t('contractWest'):t('contractEast'),value:formatter.format(site.reward)});
+    addRow(nameOf(site),status==='complete'?t('siteComplete'):status==='sample'?t('siteReturn'):details,el('span',status==='complete'?'✓':status==='sample'?'◈':'◇','achievement-done'));
+  }
+}
+
 function renderDialog(moveFocus = false) {
   if (!modal) return;
   const focusKey = document.activeElement?.dataset.focus;
@@ -479,6 +557,7 @@ function renderDialog(moveFocus = false) {
   const titles = {
     base: ['depot','depotTitle'], aid: ['aid','aidTitle'], rescue: ['aid','rescueTitle'],
     sale: ['report','saleTitle'], log: ['journalSection','mineralCollection'], pause: ['settings','settingsTitle'],
+    contracts:['depot','contracts'],
   };
   $('dialog-section').textContent = t(titles[modal][0]);
   $('dialog-title').textContent = t(titles[modal][1]);
@@ -488,7 +567,7 @@ function renderDialog(moveFocus = false) {
     content.append(el('p',t('video')));
     return;
   }
-  if (noticeText && ['rewarded','rewardUnavailable','saveError'].includes(noticeText.key) &&
+  if (noticeText && ['rewarded','rewardUnavailable','saveError','contractAccepted','contractCancelled','contractCompleted'].includes(noticeText.key) &&
       performance.now() < noticeUntil) {
     const feedback = el('p',t(noticeText.key,noticeText.fields),'dialog-feedback');
     feedback.setAttribute('role','status');
@@ -510,6 +589,7 @@ function renderDialog(moveFocus = false) {
       const sale = button(t('sell',{ value: formatter.format(game.sellValue) }),() => sell(1),'primary',false,'sell');
       actionRow(sale,...(platform?.canReward() ? [button(t('double'),() => void reward('sell'),'secondary',false,'double')] : []));
     } else content.append(el('p',t('empty')));
+    contractSummary();
     content.append(el('h3',t('workshop')));
     const recovery = game.drillRecoveryQuote();
     for (const [id, definition] of Object.entries(UPGRADES)) {
@@ -533,6 +613,7 @@ function renderDialog(moveFocus = false) {
           game.buy(id); consumeEvents(); updateHud(); flush(); renderDialog();
         },'secondary',!quote.available,id));
     }
+    expeditionSummary();
   }
   if (modal === 'aid') {
     const returnCost = game.returnCost;
@@ -559,9 +640,39 @@ function renderDialog(moveFocus = false) {
   }
   if (modal === 'sale') {
     content.append(el('p',t('saleText',{ value: formatter.format(saleValue) })));
+    contractSummary();
     actionRow(button(t('workshop'),() => setModal('base'),'primary'),button(t('leave'),() => setModal(null)));
   }
+  if (modal === 'contracts') {
+    const active = activeContract(game.state);
+    content.append(el('p',t('contractIntro')));
+    content.append(el('p',t('contractCount',{value:formatter.format(game.state.contracts?.completed ?? 0)}),'workshop-balance'));
+    if (active) {
+      const progress = t('contractProgress',{progress:formatter.format(active.progress),target:formatter.format(active.target)});
+      addRow(contractDetails(active),`${progress} · ${t('contractReward',{value:formatter.format(active.reward)})}`,
+        button(t('contractAbandon'),() => {
+          if (cancelContract(game)) { consumeEvents(); updateHud(); renderDialog(); }
+        },'secondary',!game.onSurface,'contract-abandon'));
+      if (!['survey','sector'].includes(active.kind)) {
+        const waiting = active.kind === 'ore' ? (game.state.cargo[active.ore] ?? 0) : game.cargoCount;
+        if (waiting) content.append(el('p',t('contractInCargo',{value:formatter.format(waiting)})));
+      }
+      content.append(el('p',t(active.kind === 'survey' ? 'contractSurveyRule' : active.kind === 'sector' ? 'contractSectorRule' : 'contractDeliveryRule')));
+    } else if (!game.onSurface || game.cargoCount) {
+      content.append(el('p',t('contractAtBase')));
+    } else {
+      for (const offer of offersFor(game)) {
+        addRow(contractDetails(offer),t('contractReward',{value:formatter.format(offer.reward)}),
+          button(t('contractTake'),() => {
+            if (acceptContract(game,offer.kind)) { consumeEvents(); updateHud(); renderDialog(); }
+          },'secondary',false,'contract-'+offer.kind));
+      }
+    }
+    actionRow(button(t('leave'),() => setModal(null),'primary',false,'contract-leave'));
+  }
   if (modal === 'log') {
+    contractSummary();
+    expeditionSummary();
     content.append(el('p',t('journalStats',{
       depth: game.state.depthRecord, sorties: game.state.sorties,
       found: Object.keys(game.state.discovered).length, total: Object.keys(ORES).length,
@@ -648,7 +759,40 @@ $('start').addEventListener('click',start);
 $('language-title').addEventListener('click',toggleLanguage);
 $('base').addEventListener('click',openBase);
 $('scan').addEventListener('click',scan);
-$('log').addEventListener('click',() => setModal('log',$('log')));
+const journalButton = $('log');
+let journalTouch = null;
+let journalOpenedTouch = null;
+// A touch pointerup opens the journal before the browser's compatibility click.
+// Consume only the follow-up click from that exact gesture, which may retarget the close button.
+document.addEventListener('click',event => {
+  if (!journalOpenedTouch) return;
+  const recent = performance.now()-journalOpenedTouch.time < 500;
+  const samePointer = event.pointerId === journalOpenedTouch.id || (event.pointerId == null && event.sourceCapabilities?.firesTouchEvents);
+  journalOpenedTouch = null;
+  if (recent && samePointer) { event.preventDefault(); event.stopImmediatePropagation(); }
+},true);
+journalButton.addEventListener('pointerdown',event => {
+  if (event.pointerType !== 'touch' || !gameplayActive()) return;
+  journalTouch = {id:event.pointerId,x:event.clientX,y:event.clientY};
+  journalButton.setPointerCapture(event.pointerId);
+});
+journalButton.addEventListener('pointercancel',() => { journalTouch = null; });
+journalButton.addEventListener('pointerup',event => {
+  if (event.pointerType !== 'touch') return;
+  const start = journalTouch;
+  journalTouch = null;
+  if (start?.id !== event.pointerId || Math.hypot(event.clientX-start.x,event.clientY-start.y)>14) return;
+  const rect = journalButton.getBoundingClientRect();
+  if (event.clientX<rect.left || event.clientX>rect.right || event.clientY<rect.top || event.clientY>rect.bottom) return;
+  if (gameplayActive()) {
+    journalOpenedTouch = {id:event.pointerId,time:performance.now()};
+    setModal('log',journalButton);
+  }
+});
+journalButton.addEventListener('click',event => {
+  if (event.pointerType === 'touch') return;
+  if (gameplayActive()) setModal('log',journalButton);
+});
 $('pause').addEventListener('click',() => setModal('pause',$('pause')));
 $('close').addEventListener('click',() => { if (!busy) setModal(null); });
 window.addEventListener('resize',() => {
@@ -684,11 +828,33 @@ window.addEventListener('keydown', event => {
 });
 window.addEventListener('keyup',event => release(event.code));
 
-const joystick = attachJoystick(drive,$('joystick-knob'),{
-  enabled:gameplayActive,
-  move:direction => useInput('joystick',direction),
-  stop:() => release('joystick'),
-});
+const drivePointers = new Map();
+for (const node of drive.querySelectorAll('[data-drive]')) {
+  const [x,y] = node.dataset.drive.split(',').map(Number);
+  const direction = {x,y};
+  node.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !gameplayActive()) return;
+    event.preventDefault();
+    node.setPointerCapture(event.pointerId);
+    drivePointers.set(event.pointerId,node);
+    drive.setAttribute('data-active','');
+    useInput(event.pointerId,direction);
+  });
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+    node.addEventListener(type,event => {
+      drivePointers.delete(event.pointerId);
+      release(event.pointerId);
+      if (!drivePointers.size) drive.removeAttribute('data-active');
+    });
+  }
+  node.addEventListener('keydown',event => {
+    if (!['Space','Enter'].includes(event.code) || event.repeat) return;
+    event.preventDefault();
+    useInput('drive-'+event.code,direction);
+  });
+  node.addEventListener('keyup',event => release('drive-'+event.code));
+  node.addEventListener('blur',() => { release('drive-Space'); release('drive-Enter'); });
+}
 
 canvas.addEventListener('pointerdown',event => {
   if (event.button !== 0 || event.pointerType === 'touch' || swipe || !gameplayActive()) return;

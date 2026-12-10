@@ -1,8 +1,9 @@
-import { HUB_X, ORES } from './core/world.js';
-import { drawRig } from './rig.js';
+import {expeditionSites} from './core/expeditions.js';
+import { HUB_X, ORES, waterDepthAt } from './core/world.js';
+import { drawRig, rigVisualProfile } from './rig.js';
 import { clipCave, createTerrain, grit } from './terrain.js';
 
-const TILE = 96;
+const TILE = 144; // 1.5× baked ore atlas; geometry remains in 96-unit coordinates
 const variants = 8;
 const oreIds = Object.keys(ORES);
 
@@ -19,16 +20,20 @@ const mineralForms = {
 
 const mineralProfiles = {
   coal: { form: 'lamina', width: 15, height: 4, grains: 13, vein: 7, sheen: .17 },
-  copper: { form: 'nodule', width: 10, height: 8, grains: 12, vein: 3, sheen: .56, oxide: '#5e8a68' },
-  silver: { form: 'flake', width: 12, height: 6, grains: 11, vein: 3.8, sheen: .84 },
-  gold: { form: 'nodule', width: 9, height: 9, grains: 10, vein: 4.4, sheen: .94 },
+  copper: { form: 'nodule', width: 10, height: 8, grains: 12, vein: 3, sheen: .56, metal: true, oxide: '#5e8a68' },
+  silver: { form: 'flake', width: 12, height: 6, grains: 11, vein: 3.8, sheen: .84, metal: true },
+  gold: { form: 'nodule', width: 10, height: 8, grains: 11, vein: 5.2, sheen: .94, metal: true },
   ruby: { form: 'barrel', width: 9, height: 12, grains: 8, vein: 0, sheen: .63 },
   emerald: { form: 'prism', width: 7, height: 16, grains: 7, vein: 0, sheen: .71 },
   diamond: { form: 'cleaved', width: 13, height: 14, grains: 6, vein: 0, sheen: 1 },
-  iridium: { form: 'lamina', width: 14, height: 7, grains: 8, vein: 3, sheen: .67 },
+  iridium: { form: 'lamina', width: 14, height: 6, grains: 11, vein: 2.6, sheen: .82, metal: true },
   benitoite: { form: 'tabular', width: 11, height: 13, grains: 7, vein: 0, sheen: .90 },
   sulfur: { form: 'crust', width: 11, height: 8, grains: 16, vein: 0, sheen: .24 },
-  rhodium: { form: 'flake', width: 15, height: 7, grains: 9, vein: 2, sheen: .95 },
+  rhodium: { form: 'flake', width: 15, height: 7, grains: 9, vein: 2, sheen: .95, metal: true },
+  tungsten: { form: 'lamina', width: 11, height: 8, grains: 12, vein: 2, sheen: .70, metal: true },
+  platinum: { form: 'nodule', width: 12, height: 7, grains: 10, vein: 1.8, sheen: .94, metal: true },
+  palladium: { form: 'flake', width: 9, height: 10, grains: 11, vein: 3.8, sheen: .88, metal: true },
+  opal: { form: 'crust', width: 14, height: 11, grains: 7, vein: 0, sheen: .89, oxide: '#c28d9c' },
 };
 
 function random(seed) {
@@ -62,6 +67,33 @@ function box(g, x, y, w, h, color) {
   g.fillRect(x, y, w, h);
 }
 
+// A handful of small, reusable radial sprites avoids creating a gradient for
+// every lamp, dust particle, and frame; the cache lives only as long as the canvas.
+const lightTextures = new WeakMap();
+function radialSprite(g,key,stops) {
+  let cache = lightTextures.get(g);
+  if (!cache) { cache = new Map(); lightTextures.set(g,cache); }
+  if (cache.has(key)) return cache.get(key);
+  const canvas = g.canvas.ownerDocument.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(64,64,0,64,64,64);
+  for (const [offset,color] of stops) gradient.addColorStop(offset,color);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0,0,128,128);
+  cache.set(key,canvas);
+  return canvas;
+}
+const duskStops = [[0,'#0b141900'],[.16,'#0b141909'],[.39,'#0c161b18'],[.68,'#09111738'],[1,'#070d1255']];
+const auraStops = [[0,'#efaa5c56'],[.39,'#efae6730'],[.72,'#e3a26912'],[1,'#e3a26900']];
+const lampStops = [[0,'#ffd9a45b'],[.21,'#ffd28c2d'],[1,'#ffd28c00']];
+const stationStops = [[0,'#ffb36983'],[1,'#ffb36900']];
+const heatStops = [[0,'#ffb65b40'],[.45,'#e6a96715'],[1,'#e6a96700']];
+const dustStops = {
+  '#ae8763': [[0,'#ae8763'],[1,'#ae876300']],
+  '#b78d69': [[0,'#b78d69'],[1,'#b78d6900']],
+};
+
 function mineralColor(rgb, shade, reflection = 0) {
   const channel = (shift, light) => Math.round(Math.min(255, ((rgb >>> shift) & 255)*shade + light*reflection));
   return `rgb(${channel(16, 255)},${channel(8, 226)},${channel(0, 187)})`;
@@ -75,14 +107,86 @@ function mineralVein(g, route, width, rgb, rand) {
     const [x,y] = route[i];
     const previous = route[i-1];
     const scale = .31+rand()*.45;
-    line(g,[previous,[x,y]],mineralColor(rgb,.25+rand()*.25),width*scale);
+    line(g,[previous,[x,y]],mineralColor(rgb,.55+rand()*.35),width*scale);
     if (i % 2 === 0) {
       const direction = rand() > .5 ? 1 : -1;
       const branch = [[x,y],[x+5,y+7*direction],[x+10+rand()*5,y+(7+rand()*6)*direction]];
       line(g,branch,'#211d19bb',width*.66);
-      line(g,branch,mineralColor(rgb,.31+rand()*.22),width*.27);
+      line(g,branch,mineralColor(rgb,.55+rand()*.35),width*.45);
     }
   }
+}
+
+// Rounded native nuggets and angular metallic flakes have a common polished
+// surface, unlike transparent gemstone facets. The lighting is pre-rendered
+// into the mineral atlas; it adds no per-frame shader or draw calls.
+function metalOutline(g, points, rounded) {
+  g.beginPath();
+  if (rounded) {
+    const last = points.at(-1), first = points[0];
+    g.moveTo((last[0]+first[0])/2,(last[1]+first[1])/2);
+    for (let i=0;i<points.length;i++) {
+      const [x,y] = points[i], [nx,ny] = points[(i+1)%points.length];
+      g.quadraticCurveTo(x,y,(x+nx)/2,(y+ny)/2);
+    }
+  } else {
+    g.moveTo(...points[0]);
+    for (const point of points.slice(1)) g.lineTo(...point);
+  }
+  g.closePath();
+}
+function metalGrain(g, light, points, profile, rgb, x, y, width, height, rand) {
+  const rounded = profile.form === 'nodule';
+  metalOutline(g,points.map(([a,b]) => [a+.65,b+1.35]),rounded);
+  g.fillStyle='#0f1011b0';
+  g.fill();
+  metalOutline(g,points,rounded);
+  const polished = g.createLinearGradient(x-width*.48,y-height,x+width*.55,y+height);
+  polished.addColorStop(0,mineralColor(rgb,.52));
+  polished.addColorStop(.20,mineralColor(rgb,.84));
+  polished.addColorStop(.32,mineralColor(rgb,1,.19));
+  polished.addColorStop(.43,mineralColor(rgb,.94,.08));
+  polished.addColorStop(.63,mineralColor(rgb,.49));
+  polished.addColorStop(.83,mineralColor(rgb,.85));
+  polished.addColorStop(1,mineralColor(rgb,.60));
+  g.fillStyle=polished;
+  g.fill();
+  g.strokeStyle=mineralColor(rgb,.56);
+  g.lineWidth=.65;
+  g.stroke();
+
+  g.save();
+  g.clip();
+  for (let i=0;i<8;i++) {
+    const gx=x+(rand()-.5)*width*1.8, gy=y+(rand()-.5)*height*1.6;
+    const radius=.35+rand()*.92;
+    g.fillStyle= i%3===0 ? '#15141160' : '#fff2c436';
+    g.fillRect(gx,gy,radius*1.5,radius);
+  }
+  if (rounded) {
+    // Natural nuggets carry dark pores of varying sizes and irregular rims.
+    for (let i=0;i<3;i++) {
+      const px=x+(rand()-.5)*width*.85, py=y+(rand()-.5)*height*.85;
+      const r=.43+rand()*Math.min(width,height)*.16;
+      g.beginPath();g.ellipse(px,py,r,r*.62,rand()*Math.PI,0,Math.PI*2);
+      g.fillStyle='#2e251d7a';g.fill();
+    }
+  }
+  g.restore();
+
+  light.save();
+  metalOutline(light,points,rounded);
+  light.clip();
+  light.globalAlpha=profile.sheen*.72;
+  const shine = light.createLinearGradient(x-width,y-height,x+width,y+height);
+  shine.addColorStop(0,'#fff0c700');
+  shine.addColorStop(.29,mineralColor(rgb,.70,.30));
+  shine.addColorStop(.39,'#fff9ea');
+  shine.addColorStop(.47,'#fef2cc00');
+  shine.addColorStop(1,'#fff0c700');
+  light.fillStyle=shine;
+  light.fillRect(x-width*2,y-height*2,width*4,height*4);
+  light.restore();
 }
 
 function mineralGrain(g, light, profile, rgb, x, y, width, height, twist, rand) {
@@ -93,16 +197,21 @@ function mineralGrain(g, light, profile, rgb, x, y, width, height, twist, rand) 
     const b = v*height*(.73+rand()*.46);
     return [x+a*cos-b*sin,y+a*sin+b*cos];
   });
+  if (profile.metal) {
+    metalGrain(g,light,points,profile,rgb,x,y,width,height,rand);
+    return;
+  }
   const peak = [x+(rand()-.56)*width*.56,y+(rand()-.69)*height*.52];
   polygon(g,points.map(([a,b]) => [a+.8,b+1.6]),'#181511a8');
-  polygon(g,points,mineralColor(rgb,.39+rand()*.16));
+  polygon(g,points,mineralColor(rgb,.65+rand()*.25));
 
   for (let i = 0; i < points.length; i++) {
     const first = points[i];
     const next = points[(i+1)%points.length];
     const vertical = ((first[1]+next[1])/2-y)/Math.max(width,height);
-    const shade = .39+rand()*.26+(vertical < -.13 ? .17 : -.09);
+    const shade = .66+rand()*.24+(vertical < -.13 ? .26 : -.07);
     polygon(g,[first,next,peak],mineralColor(rgb,shade));
+    if (vertical < -.12) line(g,[first,next],mineralColor(rgb,.92,.15),.9);
     if (vertical < -.035 && rand() < .72) {
       const facet = [first,next,peak.map((value,axis) => value*.43+(first[axis]+next[axis])*.285)];
       light.globalAlpha = profile.sheen*(.18+rand()*.32);
@@ -135,7 +244,7 @@ function oreTexture(g, light, id, seed) {
     const section = Math.floor(rand()*route.length);
     const onVein = route[section];
     const larger = i >= profile.grains-2;
-    const scale = larger ? .85+rand()*.25 : .16+rand()*.62;
+    const scale = larger ? 1.05+rand()*.25 : .28+rand()*.76;
     const spread = larger ? .66 : 1;
     const x = profile.vein ? onVein[0]+(rand()-.5)*11 : centerX+(rand()-rand())*49*spread;
     const y = profile.vein ? onVein[1]+(rand()-.5)*27*spread : centerY+(rand()-rand())*45*spread;
@@ -163,8 +272,10 @@ function createOreAtlas() {
   const light = reflected.getContext('2d');
   for (const [row, id] of oreIds.entries()) {
     for (let col = 0; col < variants; col++) {
+      mineral.resetTransform(); light.resetTransform();
       mineral.clearRect(0,0,TILE,TILE);
       light.clearRect(0,0,TILE,TILE);
+      mineral.scale(TILE/96,TILE/96); light.scale(TILE/96,TILE/96);
       oreTexture(mineral,light,id,(row+1)*21979+col*317);
       g.drawImage(tile,col*TILE,row*TILE);
       g.drawImage(reflected,col*TILE,row*TILE+reflectionRow);
@@ -245,10 +356,7 @@ function station(g, screenX, ground, size, time) {
   for (let x = 64; x < 145; x += 8) line(g, [[x,-25],[x,-1]], '#332c23', 1.4);
   for (const [x,y] of [[-60,-49], [44,-62], [127,-37]]) {
     line(g, [[x,0],[x,y],[x+9,y-4]], '#3a302a', 2.9);
-    const light = g.createRadialGradient(x+8,y,0,x+8,y,34);
-    light.addColorStop(0, '#ffb36983');
-    light.addColorStop(1, '#ffb36900');
-    box(g, x-25, y-35, 70, 70, light);
+    g.drawImage(radialSprite(g,'station',stationStops),x-26,y-34,68,68);
     box(g, x+5, y-4, 8, 3, '#ffe2a8');
   }
   if (Math.sin(time * 2.4) > .25) box(g, -12, -141, 4, 3, '#e59467');
@@ -267,11 +375,8 @@ function surfaceStation(g,screenX,ground,size,time,image) {
   g.drawImage(image,x,y,span,height);
   for (const [ox,oy,power] of [[.205,.745,.67],[.35,.67,1],[.52,.675,.83],[.961,.777,.77],[.382,.064,.47]]) {
     const lampX = x+ox*span, lampY = y+oy*height;
-    const glow = g.createRadialGradient(lampX,lampY,0,lampX,lampY,size*power);
-    glow.addColorStop(0,'#ffd9a45b');
-    glow.addColorStop(.21,'#ffd28c2d');
-    glow.addColorStop(1,'#ffd28c00');
-    box(g,lampX-size,lampY-size,size*2,size*2,glow);
+    const radius = size*power;
+    g.drawImage(radialSprite(g,'stationLamp',lampStops),lampX-radius,lampY-radius,radius*2,radius*2);
   }
 }
 
@@ -285,23 +390,14 @@ function ambientLight(g,view,px,py,aim) {
   const {ground,width,height,size} = view;
   const underground = Math.max(0,ground);
   if (ground >= height) return;
-  const dusk = g.createRadialGradient(px+aim.x*size*.32,py+aim.y*size*.14,size*.33,
-    px,py,Math.hypot(width,height)*.58);
-  dusk.addColorStop(0,'#0b141900');
-  dusk.addColorStop(.16,'#0b141917');
-  dusk.addColorStop(.39,'#0c161b64');
-  dusk.addColorStop(.68,'#091117aa');
-  dusk.addColorStop(1,'#070d12eb');
-  box(g,0,underground,width,height-underground,dusk);
-  const reach = size*1.95, ax = px+aim.x*size*.52, ay = py+aim.y*size*.50;
-  const aura = g.createRadialGradient(ax,ay,.035*size,ax,ay,reach);
-  aura.addColorStop(0,'#efaa5c56');
-  aura.addColorStop(.39,'#efae6730');
-  aura.addColorStop(.72,'#e3a26912');
-  aura.addColorStop(1,'#e3a26900');
+  // Fit the cached falloff around the actual vehicle position, including corners.
+  const radius = Math.max(Math.hypot(width,height)*.58,px,width-px,py,height-py);
   g.save();
+  g.beginPath();g.rect(0,underground,width,height-underground);g.clip();
+  g.drawImage(radialSprite(g,'dusk',duskStops),px-radius,py-radius,radius*2,radius*2);
+  const reach = size*1.95*view.profile.lampReach, ax = px+aim.x*size*.52, ay = py+aim.y*size*.50;
   g.globalCompositeOperation = 'screen';
-  box(g,ax-reach,Math.max(underground,ay-reach),reach*2,reach*2,aura);
+  g.drawImage(radialSprite(g,'aura',auraStops),ax-reach,ay-reach,reach*2,reach*2);
   g.restore();
 }
 
@@ -334,7 +430,7 @@ function headlight(g,view,scene,px,py,aim,beam) {
   const {size,game} = view;
   const x = px + aim.x*size*.38;
   const y = py + aim.y*size*.38 - (aim.y === 0 ? size*.195 : 0);
-  const distance = size*(game.visual.drilling ? 2.45 : 3.27);
+  const distance = size*(game.visual.drilling ? 2.45 : 3.27)*view.profile.beamReach;
   const angle = Math.atan2(aim.y,aim.x);
   const inMine = game.visual.y > .26;
   g.save();
@@ -383,19 +479,17 @@ function fracture(g,view) {
     line(g,points,'#130f0dd7',1+progress*2.35);
     line(g,points.map(([x,y]) => [x,y+1.6]),'#f2c08a47',.8+progress*.48);
   }
-  const heat = g.createRadialGradient(cx,cy,0,cx,cy,size*.61);
-  heat.addColorStop(0,`rgba(255,182,91,${.16+Math.sin(time*47)*.075})`);
-  heat.addColorStop(.45,'#e6a96715');
-  heat.addColorStop(1,'#e6a96700');
   g.globalCompositeOperation = 'screen';
-  box(g,cx-size*.62,cy-size*.62,size*1.24,size*1.24,heat);
+  g.globalAlpha = .64+Math.sin(time*47)*.30;
+  g.drawImage(radialSprite(g,'fracture',heatStops),cx-size*.61,cy-size*.61,size*1.22,size*1.22);
   g.restore();
 }
 
 function survey(g,view,scene,px,py) {
   if (!view.scanning) return;
   const {game,time,size,x0,y0} = view;
-  const radius = game.stats.scanRadius * size;
+  const scanRadius = game.stats.scanRadius;
+  const radius = scanRadius * size;
   g.save();
   g.beginPath();
   g.arc(px,py,radius,0,2*Math.PI);
@@ -406,7 +500,7 @@ function survey(g,view,scene,px,py) {
   g.stroke();
   g.setLineDash([]);
   for (const {x,y,ore,richness} of scene.ores) {
-    if (Math.hypot(x-game.visual.x,y-game.visual.y) > game.stats.scanRadius) continue;
+    if (Math.hypot(x-game.visual.x,y-game.visual.y) > scanRadius) continue;
     const cx = x0+x*size, cy = y0+y*size;
     const color = ORES[ore].color;
     const mark = richness > 1 ? 8 : 6;
@@ -453,10 +547,8 @@ function showDebris(g,particles,view,delta) {
     } else if (particle.kind === 'dust') {
       const radius = (2.35+particle.size*1.3)*(1.79-remaining)*size/67;
       g.globalAlpha = remaining*.30;
-      const fog = g.createRadialGradient(x,y,0,x,y,radius);
-      fog.addColorStop(0,particle.color);
-      fog.addColorStop(1,particle.color+'00');
-      box(g,x-radius,y-radius,radius*2,radius*2,fog);
+      g.drawImage(radialSprite(g,'dust-'+particle.color,dustStops[particle.color]??dustStops['#ae8763']),
+        x-radius,y-radius,radius*2,radius*2);
     } else {
       g.globalAlpha = Math.min(1,remaining*1.8);
       const shard = particle.size*size/65;
@@ -482,31 +574,45 @@ export function createRenderer(canvas,{ materials,rig,ridge,station:headframe })
   let camera = null;
   let lastTime = 0;
   let nextPuff = 0;
+  let fittedRanks = null;
+  let profile = rigVisualProfile();
+
+  function equipment(upgrades) {
+    const { drill, motor, battery, cargo, scanner } = upgrades;
+    if (!fittedRanks || drill!==fittedRanks.drill || motor!==fittedRanks.motor ||
+      battery!==fittedRanks.battery || cargo!==fittedRanks.cargo || scanner!==fittedRanks.scanner) {
+      fittedRanks = {drill,motor,battery,cargo,scanner};
+      profile = rigVisualProfile(fittedRanks);
+    }
+    return profile;
+  }
 
   function resize(mode = quality) {
     quality = mode;
     const bounds = canvas.getBoundingClientRect();
     width = Math.max(1,bounds.width);
     height = Math.max(1,bounds.height);
-    dpr = quality === 'low' ? 1 : Math.min(devicePixelRatio || 1,1.68,Math.sqrt(2700000/(width*height)));
+    // Detailed mode preserves native mobile sharpness within the existing pixel budget.
+    const maxDpr = quality === 'low' ? 1 : 1.9;
+    dpr = Math.min(devicePixelRatio || 1,maxDpr,Math.sqrt(2700000/(width*height)));
     const columns = width < 610 ? 7.25 : 14.3;
     size = Math.round(Math.max(38,Math.min(96,width/columns,height/(height < 470 ? 4.85 : 8.15))));
     canvas.width = Math.ceil(width*dpr);
     canvas.height = Math.ceil(height*dpr);
-    terrain.resize(width,height);
+    terrain.resize(width,height,dpr,quality);
     camera = null;
   }
 
   function burst(event,visual) {
     const detail = quality === 'high';
-    const limit = detail ? 104 : 50;
+    const limit = detail ? 72 : 36;
     const {x,y,tile,ore} = event;
     const ox = x-visual.dx*.33, oy = y-visual.dy*.35;
-    spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 11 : 6,
+    spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 8 : 5,
       'chip',ore ? ORES[ore].color : '#ac8968',limit);
-    spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 6 : 3,'dust','#ae8763',limit);
+    spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 4 : 2,'dust','#ae8763',limit);
     if (tile.rock !== 'loam' || ore) {
-      spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 7 : 3,'spark',ore ? ORES[ore].color : '#ffd28c',limit);
+      spawnDebris(particles,ox,oy,visual.dx,visual.dy,detail ? 5 : 3,'spark',ore ? ORES[ore].color : '#ffd28c',limit);
     }
   }
 
@@ -528,9 +634,12 @@ export function createRenderer(canvas,{ materials,rig,ridge,station:headframe })
     const y0 = Math.round(height*(width < 610 ? .47 : .48)-camera.y*size);
     const px = x0+visual.x*size, py = y0+visual.y*size;
     const ground = y0+size*.54;
-    const view = {width,height,size,x0,y0,ground,time,detail,game,scanning:scanUntil > time};
+    const profile = equipment(game.state.upgrades);
+    const view = {width,height,size,x0,y0,ground,time,detail,game,profile,scanning:scanUntil > time};
 
     g.setTransform(dpr,0,0,dpr,0,0);
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = 'low';
     box(g,0,0,width,height,'#151c22');
     if (ground > 0) {
       sky(g,width,ground+size*.065,camera.x*size,size,detail,ridge);
@@ -543,17 +652,42 @@ export function createRenderer(canvas,{ materials,rig,ridge,station:headframe })
     terrain.reflectDeposits(view,scene,light);
     fracture(g,view);
     if (visual.drilling && time > nextPuff) {
-      nextPuff = time+(detail ? .033 : .084);
+      nextPuff = time+(detail ? .050 : .105);
       const cx = visual.x+aim.x*.69, cy = visual.y+aim.y*.68;
       const color = grit(Math.floor(time*100),game.state.y) > .44 ? '#ffcc84' : '#ffe4ba';
-      spawnDebris(particles,cx,cy,aim.x,aim.y,detail ? 2 : 1,'spark',color,detail ? 104 : 50);
+      spawnDebris(particles,cx,cy,aim.x,aim.y,detail ? 2 : 1,'spark',color,detail ? 72 : 36);
       if (detail || Math.floor(time*10)%2) {
-        spawnDebris(particles,cx,cy,aim.x,aim.y,1,'dust','#b78d69',detail ? 104 : 50);
+        spawnDebris(particles,cx,cy,aim.x,aim.y,1,'dust','#b78d69',detail ? 72 : 36);
       }
     }
     showDebris(g,particles,view,delta);
     survey(g,view,scene,px,py);
-    drawRig(g,{x:px,y:rigY,size,visual,time,rig});
+    for(const site of expeditionSites(game.state.seed)){
+      if(game.state.expeditions?.[site.id] || site.rank>game.stats.drill) continue;
+      const distance=Math.hypot(site.x-visual.x,site.y-visual.y);
+      if(distance>1.5 && (!view.scanning||distance>game.stats.scanRadius))continue;
+      const cx=x0+site.x*size,cy=y0+site.y*size;
+      if(cx<0||cy<0||cx>width||cy>height)continue;
+      const r=size*.23;
+      g.save();g.strokeStyle='#f9d78f';g.fillStyle='#2b2418e8';g.lineWidth=2;
+      g.beginPath();g.arc(cx,cy,r,0,Math.PI*2);g.fill();g.stroke();
+      polygon(g,[[cx,cy-r*.65],[cx+r*.55,cy],[cx,cy+r*.65],[cx-r*.55,cy]],'#f8d897','#fff1c3',1);
+      g.restore();
+    }
+    drawRig(g,{x:px,y:rigY,size,visual,time,rig,profile});
+    // Tiny bubbles are confined to the submerged part of the cavity, not
+    // painted over rock. No particle system allocation is needed.
+    if (waterDepthAt(game.state,game.state.x,game.state.y)>.35) {
+      g.save();g.translate(x0,y0);g.scale(size,size);g.clip(scene.water);g.clip(scene.air,'evenodd');
+      g.strokeStyle='#bbdfdf85';g.lineWidth=.016;
+      for(let i=0;i<5;i++){
+        const lift=(time*.42+i*.19)%1;
+        const bx=visual.x-.20+Math.sin(i*2.1+time*1.6)*.17;
+        const by=visual.y+.1-lift*.8;
+        g.beginPath();g.arc(bx,by,.019+i*.007,0,Math.PI*2);g.stroke();
+      }
+      g.restore();
+    }
   }
 
   return {resize,draw,burst,setMaterials:terrain.setMaterials};

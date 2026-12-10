@@ -1,4 +1,4 @@
-import { BIOMES, biomeAt, HEIGHT, ROCKS, tileAt, WIDTH } from './core/world.js';
+import { BIOMES, biomeAt, HEIGHT, ROCKS, tileAt, waterDepthAt, WIDTH } from './core/world.js';
 
 const rockIds = Object.keys(ROCKS).filter(id => id !== 'air');
 const atlasMaterials = ['loam','shale','granite','basalt','obsidian','crystal'];
@@ -58,6 +58,12 @@ function collectScene(state,bounds) {
   const seams = new Map();
   const ores = [];
   const cavePoints = [];
+  const water = new Path2D();
+  const waterEdges = new Path2D();
+  const waterGlints = [];
+  const waterCaustics = new Path2D();
+  let waterTop=Infinity,waterBottom=-Infinity;
+  let hasWater=false;
   const overhangs = [];
   const braces = [];
   const columns = right - left + 3;
@@ -78,6 +84,23 @@ function collectScene(state,bounds) {
         interior = 0;
       }
       if (tile.rock === 'air') {
+        const fill=waterDepthAt(state,x,y);
+        if (fill>0) {
+          const surface=y+.5-fill;
+          hasWater=true; waterTop=Math.min(waterTop,surface);waterBottom=Math.max(waterBottom,y+.5);
+          if(grit(x,y,114)>.42){
+            const px=x-.38+grit(x,y,115)*.35,py=y-.40+grit(x,y,116)*.68;
+            const span=.24+grit(x,y,117)*.55;
+            waterCaustics.moveTo(px,py);
+            waterCaustics.quadraticCurveTo(px+span*.4,py-.06,px+span,py+.03);
+          }
+          // Extend under beveled walls; the cave clip removes rock pixels.
+          water.rect(x-.76,surface,1.52,fill+.26);
+          if (fill<1 || (!waterDepthAt(state,x,y-1) && cellAt(x,y-1).rock==='air')) {
+            waterEdges.moveTo(x-.76,surface); waterEdges.lineTo(x+.76,surface);
+            waterGlints.push({x,y:surface});
+          }
+        }
         if (neighbors.filter(Boolean).length >= 3 && grit(x,y,14) > .67) cavePoints.push({x,y});
         if (!neighbors[0] && state.removed[y*WIDTH+x] && grit(x,y,76) > .89) braces.push({x,y});
         continue;
@@ -134,7 +157,7 @@ function collectScene(state,bounds) {
   }
   air.rect(left-1,.35,right-left+2,bottom+1);
   air.addPath(solid);
-  return { solid,air,floor,ceiling,creases,seams,ores,cavePoints,overhangs,braces,bounds };
+  return { solid,air,floor,ceiling,creases,seams,ores,cavePoints, water,waterEdges,waterGlints,waterCaustics,waterTop,waterBottom,hasWater,overhangs,braces,bounds };
 }
 
 function worldTransform(g,view) {
@@ -176,6 +199,23 @@ function materialSurface(image,rock,row) {
         tile.data[target+3] = 255;
       }
     }
+    // Recover fine stone grain softened by the feathering pass. A small
+    // wrapped unsharp kernel runs once per material, not during play.
+    const data=tile.data;
+    const original=new Uint8ClampedArray(data);
+    for (let y=0;y<sampleSize;y++) {
+      const up=((y+sampleSize-1)%sampleSize)*sampleSize;
+      const down=((y+1)%sampleSize)*sampleSize;
+      for (let x=0;x<sampleSize;x++) {
+        const left=(x+sampleSize-1)%sampleSize;
+        const right=(x+1)%sampleSize;
+        const center=(y*sampleSize+x)*4;
+        for(let channel=0;channel<3;channel++){
+          const average=(original[(up+x)*4+channel]+original[(down+x)*4+channel]+original[(y*sampleSize+left)*4+channel]+original[(y*sampleSize+right)*4+channel])/4;
+          data[center+channel]=original[center+channel]+.48*(original[center+channel]-average);
+        }
+      }
+    }
     c.putImageData(tile,0,0);
   } else {
     c.fillStyle = ROCKS[rock].color;
@@ -194,13 +234,18 @@ function materialSurface(image,rock,row) {
 function patternSet(g,surfaces,sample,xShift,yShift) {
   return Object.fromEntries(rockIds.map((id,i) => {
     const pattern = g.createPattern(surfaces[id],'repeat');
-    const stretch = id === 'gneiss' ? 1.65 : 1.23;
-    pattern.setTransform({a:sample*stretch,d:sample,e:xShift+i*.49,f:yShift+i*.218});
+    // Geological structure is expressed in its scale, not just its hue.
+    const [sx,sy] = {
+      loam:[.95,.83], shale:[1.8,.64], granite:[1.14,1.05], basalt:[1.03,.93],
+      obsidian:[1.32,.95], crystal:[1.13,1.17], gneiss:[1.9,.85],
+      peridotite:[.94,.95], eclogite:[1.12,.98], chromite:[1.8,.73], amphibolite:[.95,1.2], pyroxene:[1.22,.87], abyss:[1.4,1.05],
+    }[id];
+    pattern.setTransform({a:sample*sx,d:sample*sy,e:xShift+i*.49,f:yShift+i*.218});
     return [id,pattern];
   }));
 }
 
-function tintedMaterial(source,color) {
+function tintedMaterial(source,color,rock) {
   const surface = canvasOf(source.width);
   const g = surface.getContext('2d',{alpha:false});
   g.drawImage(source,0,0);
@@ -208,6 +253,52 @@ function tintedMaterial(source,color) {
   g.globalAlpha = .72;
   g.fillStyle = color;
   g.fillRect(0,0,surface.width,surface.height);
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+  const size = surface.width;
+  // This detail is baked once into a repeating atlas, never generated per frame.
+  // Gneiss has folded alternating light and dark laminae; the seams repeat cleanly.
+  if (rock === 'gneiss') {
+    const band = size/12;
+    for (let row = -1; row <= 12; row++) {
+      const y0 = row * band;
+      for (const [offset,width,fill] of [[0,5,'#211b1664'],[5,2,'#cebc9852'],[12,1.2,'#e9d8b747']]) {
+        g.beginPath();
+        for (let x=0;x<=size;x+=8) {
+          const angle = x/size*Math.PI*2;
+          const y = y0+offset+Math.sin(angle*2+row*.52)*8+Math.sin(angle*3)*4;
+          x === 0 ? g.moveTo(x,y) : g.lineTo(x,y);
+        }
+        g.strokeStyle=fill;
+        g.lineWidth=width;
+        g.stroke();
+      }
+    }
+  } else {
+    // Olivine grains in peridotite, dark green pyroxene and garnet in eclogite.
+    const palette = ({
+      peridotite:['#9a9e5342','#6c764e4b','#212e2480','#b8ac6440'],
+      chromite:['#1b333659','#90a09640','#587b6b64','#c4bca836'],
+      amphibolite:['#465d6c76','#9bb7ba44','#28383c80','#d5d4c045'],
+      pyroxene:['#8d775d56','#695b3b72','#d5ac7560','#4d4a3c5c'],
+      abyss:['#70496274','#9b829b4b','#1b243481','#d5b9a338'],
+      eclogite:['#764d655a','#263c354b','#a35c6760','#87968030'],
+    })[rock];
+    for (let i=0;i<580;i++) {
+      const x=grit(i,13,1)*size, y=grit(i,13,2)*size;
+      const r=1+grit(i,13,3)*(rock==='amphibolite'?6:rock==='pyroxene'?5:4);
+      const angle=grit(i,13,4)*Math.PI;
+      g.fillStyle=palette[Math.floor(grit(i,13,5)*palette.length)];
+      // Render wraparound only near the repeating edge.
+      const xs=x<r?[x,x+size]:x>size-r?[x,x-size]:[x];
+      const ys=y<r?[y,y+size]:y>size-r?[y,y-size]:[y];
+      for (const tx of xs) for (const ty of ys) {
+        g.beginPath();
+        g.ellipse(tx,ty,r,r*.53,angle,0,Math.PI*2);
+        g.fill();
+      }
+    }
+  }
   return surface;
 }
 
@@ -239,7 +330,7 @@ function segmentPath(left,right,cut,offset = 0) {
 function drawDeposit(g,found,atlas,opacity,reflection = false) {
   const {size,surface,rows,variants,reflectionRow} = atlas;
   const {x,y,dx,dy,ore,richness,rotation,variant} = found;
-  const scale = .57 + .22*Math.min(3,richness);
+  const scale = .78 + .23*Math.min(3,richness) + (richness > 3 ? .10 : 0);
   g.save();
   g.globalAlpha = opacity;
   g.translate(x+dx,y+dy);
@@ -251,14 +342,14 @@ function drawDeposit(g,found,atlas,opacity,reflection = false) {
 
 function traceDeposits(g,scene,view,atlas) {
   const {visual,state} = view.game;
-  const radius = view.scanning ? Math.min(view.game.stats.scanRadius,5) : 1.9;
+  const radius = view.scanning ? Math.min(view.game.stats.scanRadius,6) : 2.8;
   for (const found of scene.ores) {
     const {x,y,opening} = found;
     const distance = Math.hypot(x-visual.x,y-visual.y);
-    const maxDistance = opening ? 3.8 : radius;
+    const maxDistance = opening ? 5.1 : radius;
     const tutorial = state.depthRecord < 8 && Math.abs(state.x-x) < 1.1 && y <= 2;
     if (distance > maxDistance + .35 && !tutorial) continue;
-    const alpha = tutorial ? .86 : Math.min(opening ? 1 : .79, (maxDistance+.36-distance)*1.8);
+    const alpha = tutorial ? 1 : Math.max(.42, Math.min(1, (maxDistance+.5-distance)*1.8));
     drawDeposit(g,found,atlas,alpha);
   }
 }
@@ -343,7 +434,19 @@ function drawSediment(g,scene) {
   g.stroke(bright);
 }
 
-function drawCave(g,scene,view,backdrop) {
+function caveHazeStamp(color) {
+  const stamp = canvasOf(112);
+  const c = stamp.getContext('2d');
+  const haze = c.createRadialGradient(52,52,2,56,56,56);
+  haze.addColorStop(0,color+'48');
+  haze.addColorStop(.47,color+'1d');
+  haze.addColorStop(1,color+'00');
+  c.fillStyle=haze;
+  c.fillRect(0,0,112,112);
+  return stamp;
+}
+
+function drawCave(g,scene,view,backdrop,hazeStamps) {
   const {left,right,top,bottom} = scene.bounds;
   const biome = biomeAt(Math.round(view.game.visual.y));
   g.save();
@@ -359,13 +462,8 @@ function drawCave(g,scene,view,backdrop) {
   g.fillStyle = '#101719a8';
   g.fillRect(minX,Math.max(.5,top-1),wide,bottom-top+3);
   for (const {x,y} of scene.cavePoints) {
-    const snoot = grit(x,y,92);
-    const haze = g.createRadialGradient(x-.43,y+.34,.06,x-.28,y+.41,1.64+snoot);
-    haze.addColorStop(0,biome.color+'48');
-    haze.addColorStop(.47,biome.color+'1d');
-    haze.addColorStop(1,biome.color+'00');
-    g.fillStyle = haze;
-    g.fillRect(x-3,y-2.6,6,5);
+    const radius = 1.64+grit(x,y,92);
+    g.drawImage(hazeStamps[biome.id],x-.28-radius,y+.41-radius,radius*2,radius*2);
   }
   if (view.detail) {
     for (const [x,y] of scene.overhangs) {
@@ -388,6 +486,39 @@ function drawCave(g,scene,view,backdrop) {
       g.fillStyle = stone;
       g.fill(form);
     }
+  }
+  g.restore();
+}
+
+function drawWater(g,scene,view) {
+  if (!scene.hasWater) return;
+  const {left,right,top,bottom}=scene.bounds;
+  g.save();
+  worldTransform(g,view);
+  g.clip(scene.air,'evenodd');
+  g.save();
+  g.clip(scene.water);
+  const tint=(() => {
+    const grad=g.createLinearGradient(0,scene.waterTop,0,scene.waterBottom);
+    grad.addColorStop(0,'#258d9a9c');grad.addColorStop(.18,'#13657ba8');
+    grad.addColorStop(.7,'#12485bb8');grad.addColorStop(1,'#092a3cc2');
+    return grad;
+  })();
+  g.fillStyle=tint;g.fillRect(left-1,top-1,right-left+3,bottom-top+3);
+  g.globalAlpha=.36+Math.sin(view.time*1.5)*.12;
+  g.strokeStyle='#8ed6cf';g.lineWidth=.018;g.stroke(scene.waterCaustics);
+  g.globalAlpha=1;
+  g.restore();
+  g.strokeStyle='#81e3dd98';g.lineWidth=.032;g.stroke(scene.waterEdges);
+  if(view.detail) {
+    g.strokeStyle='#c7f6e5b5';g.lineWidth=.016;
+    g.beginPath();
+    for(const {x,y} of scene.waterGlints){
+      const offset=Math.sin(x*7+view.time*1.6)*.18;
+      const len=.12+grit(x,Math.round(y),118)*.28;
+      g.moveTo(x-.26+offset,y+.055);g.quadraticCurveTo(x-.26+offset+len*.5,y+.075,x-.26+offset+len,y+.055);
+    }
+    g.stroke();
   }
   g.restore();
 }
@@ -447,26 +578,69 @@ export function createTerrain(g,material,oreAtlas) {
   const mask = canvasOf(1);
   const blend = mask.getContext('2d');
   const stamp = blendStamp();
+  const hazeStamps = Object.fromEntries(BIOMES.map(biome => [biome.id,caveHazeStamp(biome.color)]));
+  const seamCache = canvasOf(1);
+  const cachedSeams = seamCache.getContext('2d');
   let primary, secondary, backdrop;
   let previousState, sceneKey, scene;
+  let cachedScene, cachedScale, cacheBounds;
   let maskScale = 1;
 
   function setMaterials(image) {
     const samples = Object.fromEntries(atlasMaterials.map((rock,row) => [rock,materialSurface(image,rock,row)]));
     const surfaces = Object.fromEntries(rockIds.map(rock => {
       const { material,color } = ROCKS[rock];
-      return [rock,material ? tintedMaterial(samples[material],color) : samples[rock]];
+      return [rock,material ? tintedMaterial(samples[material],color,rock) : samples[rock]];
     }));
     primary = patternSet(g,surfaces,.0119,-.4,-.13);
     secondary = patternSet(blend,surfaces,.0094,.21,1.27);
     backdrop = patternSet(g,surfaces,.013,.2,1.14);
+    cachedScene = null;
   }
   setMaterials(material);
 
-  function resize(width,height) {
-    maskScale = Math.min(1,768/width,600/height);
-    mask.width = Math.ceil(width*maskScale);
-    mask.height = Math.ceil(height*maskScale);
+  function resize(width,height,dpr=1,quality='high') {
+    // The old 600px overlay softened secondary rock across high-DPI phones.
+    // Keep the detailed overlay at device scale where the bounded cache permits.
+    maskScale = quality === 'high' ? Math.min(dpr,1,900/width,850/height) : Math.min(1,768/width,600/height);
+    cachedScene = null;
+  }
+
+  function prepareSeams(view) {
+    const scale = view.size*maskScale;
+    if (cachedScene === scene && cachedScale === scale) return cacheBounds;
+    cachedScene = scene;
+    cachedScale = scale;
+    cacheBounds = null;
+    if (!scene.seams.size) return null;
+    const {left,right,top,bottom} = scene.bounds;
+    const x0=left-2, y0=top-2;
+    const width=Math.ceil((right-left+5)*scale), height=Math.ceil((bottom-top+5)*scale);
+    for (const surface of [mask,seamCache]) {
+      if (surface.width!==width) surface.width=width;
+      if (surface.height!==height) surface.height=height;
+    }
+    cachedSeams.resetTransform();
+    cachedSeams.clearRect(0,0,width,height);
+    cachedSeams.globalAlpha=.83;
+    for (const [rock,points] of scene.seams) {
+      blend.resetTransform();
+      blend.clearRect(0,0,width,height);
+      blend.setTransform(scale,0,0,scale,-x0*scale,-y0*scale);
+      for (const {x,y} of points) {
+        const nx=(grit(x,y,2)-.5)*.70, ny=(grit(x,y,3)-.5)*.55;
+        const wide=.82+grit(x,y,4)*.68, thin=.52+grit(x,y,5)*.43;
+        blend.drawImage(stamp,x+nx-wide/2,y+ny-thin/2,wide,thin);
+      }
+      blend.globalCompositeOperation='source-in';
+      blend.fillStyle=secondary[rock];
+      blend.fillRect(x0,y0,width/scale,height/scale);
+      blend.globalCompositeOperation='source-over';
+      cachedSeams.drawImage(mask,0,0);
+    }
+    cachedSeams.globalAlpha=1;
+    cacheBounds={x:x0,y:y0,width:width/scale,height:height/scale};
+    return cacheBounds;
   }
 
   function draw(view) {
@@ -484,35 +658,17 @@ export function createTerrain(g,material,oreAtlas) {
       previousState = state;
       scene = collectScene(state,bounds);
     }
-    drawCave(g,scene,view,backdrop);
+    drawCave(g,scene,view,backdrop,hazeStamps);
+    drawWater(g,scene,view);
 
-    const transform = g.getTransform();
+    // Masked secondary rock seams are stored in world coordinates, so camera
+    // motion does not require rebuilding every stamp every frame.
+    const overlay = prepareSeams(view);
     g.save();
     worldTransform(g,view);
     g.clip(scene.solid);
     strataFill(g,scene,primary);
-    for (const [rock,points] of scene.seams) {
-      blend.resetTransform();
-      blend.clearRect(0,0,mask.width,mask.height);
-      blend.setTransform(maskScale,0,0,maskScale,0,0);
-      worldTransform(blend,view);
-      for (const {x,y} of points) {
-        const nx = (grit(x,y,2)-.5)*.70;
-        const ny = (grit(x,y,3)-.5)*.55;
-        const wide = .82 + grit(x,y,4)*.68;
-        const thin = .52 + grit(x,y,5)*.43;
-        blend.drawImage(stamp,x+nx-wide/2,y+ny-thin/2,wide,thin);
-      }
-      blend.globalCompositeOperation = 'source-in';
-      blend.fillStyle = secondary[rock];
-      blend.fillRect(bounds.left-1,bounds.top-1,bounds.right-bounds.left+2,bounds.bottom-bounds.top+2);
-      blend.globalCompositeOperation = 'source-over';
-      g.setTransform(transform);
-      g.globalAlpha = .83;
-      g.drawImage(mask,0,0,mask.width,mask.height,0,0,mask.width/maskScale,mask.height/maskScale);
-      g.globalAlpha = 1;
-      worldTransform(g,view);
-    }
+    if (overlay) g.drawImage(seamCache,overlay.x,overlay.y,overlay.width,overlay.height);
     drawSediment(g,scene);
     traceDeposits(g,scene,view,oreAtlas);
     g.restore();
