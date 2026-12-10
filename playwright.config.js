@@ -17,7 +17,7 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    { name: 'chromium', testMatch: '**/browser.spec.js', use: { browserName: 'chromium' } },
+    { name: 'chromium', testMatch: ['**/browser.spec.js','**/contracts.browser.spec.js','**/expansion.browser.spec.js'], use: { browserName: 'chromium' } },
     {
       name: 'webkit',
       testMatch: '**/webkit.spec.js',

@@ -18,7 +18,7 @@
         <p class="tagline" data-t="tagline">Спустись ниже. Привези то, ради чего стоило рисковать.</p>
         <button type="button" class="primary start" id="start" data-t="start">Начать экспедицию</button>
       </div>
-      <footer class="title-footer"><span data-t="titleFoot">ДОБЫЧА · РАЗВЕДКА · ЭКСПЕДИЦИЯ</span><span>v1.0.0</span></footer>
+      <footer class="title-footer"><span data-t="titleFoot">ДОБЫЧА · РАЗВЕДКА · ЭКСПЕДИЦИЯ</span><span>v1.1.0</span></footer>
     </section>
     <section id="field" class="field" aria-label="НЕДРА" hidden>
       <canvas id="mine" aria-hidden="true"></canvas>
@@ -30,7 +30,7 @@
         <div class="telemetry-metric gauge hull"><span class="metric-name" id="hull-label" data-t="hull">Корпус</span><strong id="hull" role="meter" aria-labelledby="hull-label" aria-valuemin="0">0 / 0</strong><i><b id="hull-bar"></b></i></div>
         <div class="telemetry-metric wallet"><span class="metric-name" data-t="credits">Кредиты</span><strong id="credits">0</strong></div>
       </header>
-      <div class="region"><b></b><span id="region"></span></div>
+      <div class="region"><b></b><span id="region"></span><span id="water-status" hidden></span></div>
       <aside class="notice" id="notice" role="status" hidden></aside>
       <div class="scan-legend" id="scan-legend" hidden></div>
       <div class="biome-scale" aria-hidden="true"><div class="scale-line"></div><i id="scale-position"></i><span>0</span><span id="max-depth"></span></div>
@@ -45,14 +45,13 @@
         <button type="button" id="scan" class="tool-button"><span class="tool-icon" aria-hidden="true">◎</span><span data-t="scan">Сканер</span></button>
         <button type="button" id="log" class="tool-button"><span class="tool-icon" aria-hidden="true">◇</span><span data-t="journal">Журнал</span></button>
       </nav>
-      <div class="drive" id="drive" role="group" tabindex="0" data-label="controls" aria-describedby="drive-hint">
-        <span class="joystick-mark joystick-up" aria-hidden="true"></span>
-        <span class="joystick-mark joystick-right" aria-hidden="true"></span>
-        <span class="joystick-mark joystick-down" aria-hidden="true"></span>
-        <span class="joystick-mark joystick-left" aria-hidden="true"></span>
-        <span id="joystick-knob" aria-hidden="true"></span>
+      <div class="drive" id="drive" role="group" data-label="controls" aria-describedby="drive-hint">
+        <button type="button" data-drive="0,-1" class="drive-up" data-label="up">↑</button>
+        <button type="button" data-drive="-1,0" class="drive-left" data-label="left">←</button>
+        <button type="button" data-drive="0,1" class="drive-down" data-label="down">↓</button>
+        <button type="button" data-drive="1,0" class="drive-right" data-label="right">→</button>
       </div>
-      <p class="visually-hidden" id="drive-hint" data-t="driveHint">Отклоните джойстик. На клавиатуре используйте стрелки или WASD.</p>
+      <p class="visually-hidden" id="drive-hint" data-t="driveHint">Нажимайте кнопки направления или стрелки/WASD.</p>
       <div class="dialog-backdrop" id="dialog-backdrop" hidden>
         <section class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
           <div class="dialog-top">
