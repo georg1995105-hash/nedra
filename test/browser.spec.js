@@ -24,7 +24,7 @@ async function start(page) {
 }
 
 function readDepth(page) {
-  return page.locator('#depth').evaluate(node => Number.parseInt(node.textContent, 10));
+  return page.locator('#depth').evaluate(node => Number(node.textContent.replace(/\D/g, '')));
 }
 
 function readCredits(page) {
@@ -49,14 +49,48 @@ function keyboard(page, key) {
   return { down: () => page.keyboard.down(key), up: () => page.keyboard.up(key) };
 }
 
-async function touch(page, client, control) {
-  const box = await page.locator(control).boundingBox();
+const joystickDirections = {
+  center: [0, 0],
+  up: [0, -1],
+  right: [1, 0],
+  down: [0, 1],
+  left: [-1, 0],
+};
+
+async function joystickPoint(page, direction, fraction = .35) {
+  const box = await page.locator('#drive').boundingBox();
   expect(box).toBeTruthy();
-  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const [x, y] = joystickDirections[direction];
+  return { x: box.x + box.width * (.5 + x * fraction), y: box.y + box.height * (.5 + y * fraction) };
+}
+
+function touchJoystick(page, client, direction = 'down') {
+  async function send(type, where, fraction) {
+    const point = await joystickPoint(page, where, fraction);
+    await client.send('Input.dispatchTouchEvent', { type, touchPoints: [{ ...point, id: 1 }] });
+  }
   return {
-    down: () => client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] }),
+    down: (where = direction) => send('touchStart', where),
+    move: (where, fraction) => send('touchMove', where, fraction),
     up: () => client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+    cancel: () => client.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }),
   };
+}
+
+async function tapJoystick(page, direction) {
+  const { x, y } = await joystickPoint(page, direction);
+  await page.touchscreen.tap(x, y);
+}
+
+async function joystickOffset(page) {
+  return page.locator('#joystick-knob').evaluate(knob => {
+    const puck = knob.getBoundingClientRect();
+    const base = document.querySelector('#drive').getBoundingClientRect();
+    return {
+      x: puck.x + puck.width / 2 - base.x - base.width / 2,
+      y: puck.y + puck.height / 2 - base.y - base.height / 2,
+    };
+  });
 }
 
 function shot(page, name, scale = 'css') {
@@ -64,18 +98,23 @@ function shot(page, name, scale = 'css') {
 }
 
 async function sellAndUpgrade(page) {
+  await expect(page.locator('#base-label')).toHaveText('Подъём');
   await page.locator('#base').click();
   await page.locator('[data-focus="auto-return"]').click();
   await expect.poll(() => readDepth(page)).toBe(0);
   await expect(page.locator('#energy')).toHaveAttribute('aria-valuenow', '78');
+  await expect(page.locator('#base-label')).toHaveText('Сдать груз');
   await page.locator('#base').click();
   const before = await readCredits(page);
   await page.locator('[data-focus="sell"]').click();
   await expect(page.getByRole('heading', { name: 'Рейс закрыт' })).toBeVisible();
   await expect.poll(() => readCredits(page)).toBeGreaterThan(before);
-  await page.getByRole('button', { name: 'Мастерская' }).click();
-  await page.locator('[data-focus="drill"]').click();
-  await expect(page.getByText('Бур · Ур. 2', { exact: true })).toBeVisible();
+  await expect(page.locator('#base-label')).toHaveText('Мастерская');
+  await page.getByRole('dialog').getByRole('button', { name: 'Мастерская' }).click();
+  const drill = page.locator('[data-focus="drill"]');
+  await expect(drill).toHaveText('Улучшить · 105');
+  await drill.click();
+  await expect(page.getByText('Бур · Ур. 2/20', { exact: true })).toBeVisible();
   await expect(page.locator('#cargo')).toHaveAttribute('aria-valuenow', '0');
 }
 
@@ -86,10 +125,9 @@ function driveTile(game, x, y) {
   return before.x !== game.state.x || before.y !== game.state.y;
 }
 
-function deepWorld() {
+function replayWorld(reached) {
   const game = createGame(createState(42));
   const state = game.state;
-  const row = 143;
   for (let trip = 0; trip < 60; trip++) {
     const ring = Math.floor(trip / 3) % 31 + 1;
     const x = trip % 3 === 0 ? HUB_X : Math.max(0, Math.min(WIDTH - 1, HUB_X + ring * (trip % 3 === 1 ? -1 : 1)));
@@ -100,7 +138,7 @@ function deepWorld() {
       const rock = ROCKS[tileAt(state, state.x, state.y + 1).rock];
       const safety = (state.y + 1) * game.energyCost(ROCKS.air) + 1;
       if (state.energy < game.energyCost(rock) + safety || !driveTile(game, 0, 1)) break;
-      if (state.y === row && game.stats.energy >= 600 && game.stats.hull >= 150) return state;
+      if (reached(game)) return state;
     }
     while (state.y > 0) {
       if (!driveTile(game, 0, -1)) throw new Error('Return path blocked');
@@ -109,7 +147,20 @@ function deepWorld() {
     for (const id of ['drill', 'battery', 'cargo', 'motor', 'scanner']) game.buy(id);
     game.drainEvents();
   }
-  throw new Error('Screenshot route did not reach the Crystal Shield');
+  throw new Error('Replay did not reach the requested geology');
+}
+
+function deepWorld() {
+  return replayWorld(game => game.state.y === 143 && game.stats.energy >= 600 && game.stats.hull >= 150);
+}
+
+function benitoiteWorld() {
+  return replayWorld(game => {
+    const { state } = game;
+    if (state.y < 181 || state.y >= 218 || state.hull <= 12) return false;
+    const next = tileAt(state, state.x, state.y + 1);
+    return next.ore === 'benitoite' && game.cargoCount + next.richness <= game.stats.capacity;
+  });
 }
 
 function caveWorld() {
@@ -142,7 +193,15 @@ test('desktop expedition, pause, recovery and landscape gameplay captures', asyn
   await setSave(page, createState(42), { quality: 'high' });
   await start(page);
   await expect(page.locator('#region')).toHaveText('Предгорье');
+  await expect(page.locator('#base-label')).toHaveText('Мастерская');
+  await expect(page.locator('#brief-title')).toContainText(/мед/i);
+  await expect(page.locator('#brief-detail')).toContainText(/↓|вниз/i);
   await shot(page, 'landscape-01-surface');
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => readDepth(page)).toBe(4);
+  await page.keyboard.press('KeyC');
+  await expect(page.locator('#scan-legend')).toHaveText('Медь ↓ · 4 м отсюда');
+  await page.keyboard.press('KeyC');
   await descend(page, keyboard(page, 'ArrowDown'), 32);
   await expect.poll(() => readDepth(page)).toBeGreaterThanOrEqual(32);
   await expect(page.locator('#cargo')).not.toHaveAttribute('aria-valuenow', '0');
@@ -221,14 +280,15 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
     await setSave(page, createState(42), { quality: 'high' });
     await start(page);
     const client = await mobile.newCDPSession(page);
+    await expect(page.locator('#brief-detail')).toContainText(/джойстик.*(?:вниз|↓)/i);
     await shot(page, 'portrait-01-surface', 'device');
-    await descend(page, await touch(page, client, '.drive-down'), 32);
+    await descend(page, touchJoystick(page, client), 32);
     await page.locator('#scan').tap();
     await expect(page.locator('#scan')).toHaveAttribute('aria-pressed', 'true');
     await shot(page, 'portrait-02-survey', 'device');
     await sellAndUpgrade(page);
     await page.locator('#close').tap();
-    await descend(page, await touch(page, client, '.drive-down'), 80);
+    await descend(page, touchJoystick(page, client), 80);
     await expect(page.locator('#region')).toHaveText('Гранитный пояс');
     await shot(page, 'portrait-03-granite-belt', 'device');
 
@@ -239,7 +299,7 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
     await page.reload();
     await page.locator('#start').tap();
     await expect(page.locator('#region')).toHaveText('Кристаллический щит');
-    await page.locator('.drive-left').tap();
+    await tapJoystick(page, 'left');
     await expect.poll(async () => (await readSave(page))?.x).toBe(cave.x - 1);
     expect((await readSave(page)).hull).toBe(cave.hull);
     await shot(page, 'portrait-04-crystal-shield', 'device');
@@ -259,14 +319,27 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
           });
         const drive = document.querySelector('#drive').getBoundingClientRect();
         const tools = document.querySelector('.field-tools').getBoundingClientRect();
+        const horizontalOverlap = Math.min(drive.right, tools.right) - Math.max(drive.left, tools.left);
+        const verticalOverlap = Math.min(drive.bottom, tools.bottom) - Math.max(drive.top, tools.top);
         return {
           usablePixels: canvas.width * canvas.height,
           overlap: metrics.some((item, index) => index > 0 && metrics[index - 1].right > item.left + 1),
-          toolsOverlap: drive.left < tools.right - 1,
+          toolsOverlap: horizontalOverlap > 1 && verticalOverlap > 1,
+          dockClipped: [drive, tools].some(rect => rect.left < -1 || rect.top < -1 ||
+            rect.right > innerWidth + 1 || rect.bottom > innerHeight + 1),
+          driveWidth: drive.width,
+          driveHeight: drive.height,
+          smallestTool: Math.min(...[...document.querySelectorAll('.field-tools button')].map(button => {
+            const rect = button.getBoundingClientRect();
+            return Math.min(rect.width, rect.height);
+          })),
           overflow: document.body.scrollWidth > innerWidth,
         };
       });
-      expect(layout, `layout ${width}×${height}`).toMatchObject({ overlap: false, toolsOverlap: false, overflow: false });
+      expect(layout, `layout ${width}×${height}`).toMatchObject({ overlap: false, toolsOverlap: false, dockClipped: false, overflow: false });
+      expect(layout.driveWidth).toBeGreaterThanOrEqual(99);
+      expect(Math.abs(layout.driveWidth - layout.driveHeight)).toBeLessThan(2);
+      expect(layout.smallestTool).toBeGreaterThanOrEqual(43.5);
       expect(layout.usablePixels).toBeLessThan(2_720_000);
     }
     await page.locator('#pause').tap();
@@ -284,6 +357,156 @@ test('mobile touch, short landscape, compact HUD and portrait gameplay captures'
   } finally { await mobile.close(); }
 });
 
+test('joystick drag, dead zone, cancellation and mirrored touch controls', async ({ browser }) => {
+  const context = await browser.newContext({
+    locale: 'ru-RU', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+  });
+  const page = await context.newPage();
+  const errors = watchErrors(page);
+  const drive = page.locator('#drive');
+  const active = /.*/;
+  const cardinal = /^(up|down|left|right)$/;
+  try {
+    await setSave(page);
+    await start(page);
+    await expect(drive).toHaveAttribute('aria-describedby', 'drive-hint');
+    const joystick = touchJoystick(page, await context.newCDPSession(page));
+    const original = await drive.boundingBox();
+    expect(original.x).toBeGreaterThan(195);
+
+    await joystick.down('center');
+    await expect(drive).toHaveAttribute('data-active', active);
+    await expect(drive).not.toHaveAttribute('data-direction', cardinal);
+    await page.waitForTimeout(475);
+    expect(await readDepth(page)).toBe(0);
+
+    await joystick.move('down');
+    await expect(drive).toHaveAttribute('data-direction', 'down');
+    await expect.poll(async () => (await joystickOffset(page)).y).toBeGreaterThan(5);
+    await expect.poll(() => readDepth(page)).toBeGreaterThanOrEqual(12);
+
+    await joystick.move('center');
+    await expect(drive).not.toHaveAttribute('data-direction', cardinal);
+    await expect.poll(async () => Math.abs((await joystickOffset(page)).y)).toBeLessThan(2);
+    await page.waitForTimeout(525);
+    const neutralDepth = await readDepth(page);
+    await page.waitForTimeout(500);
+    expect(await readDepth(page)).toBe(neutralDepth);
+
+    // The finger crosses the center and leaves the pad while the pointer remains captured.
+    await joystick.move('up', .72);
+    await expect(drive).toHaveAttribute('data-direction', 'up');
+    await expect.poll(() => readDepth(page)).toBeLessThan(neutralDepth);
+    await joystick.up();
+    await expect(drive).not.toHaveAttribute('data-active', active);
+    await expect(drive).not.toHaveAttribute('data-direction', cardinal);
+    await expect.poll(async () => Math.abs((await joystickOffset(page)).y)).toBeLessThan(2);
+
+    await joystick.down('down');
+    await expect(drive).toHaveAttribute('data-direction', 'down');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('heading', { name: 'Рейс на паузе' })).toBeVisible();
+    await expect(drive).not.toHaveAttribute('data-active', active);
+    await joystick.up();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#dialog-backdrop')).toBeHidden();
+
+    await joystick.down('down');
+    await expect(drive).toHaveAttribute('data-direction', 'down');
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(drive).not.toHaveAttribute('data-active', active);
+    await joystick.move('left');
+    await expect(drive).not.toHaveAttribute('data-direction', cardinal);
+    await joystick.up();
+
+    await joystick.down('center');
+    await expect(drive).toHaveAttribute('data-active', active);
+    await joystick.cancel();
+    await expect(drive).not.toHaveAttribute('data-active', active);
+
+    await joystick.down('down');
+    await expect(drive).toHaveAttribute('data-direction', 'down');
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(drive).not.toHaveAttribute('data-active', active);
+    await expect(drive).not.toHaveAttribute('data-direction', cardinal);
+    await joystick.up();
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await page.locator('#pause').tap();
+    await expect(page.getByText('Расположение управления')).toBeVisible();
+    await page.locator('[data-focus="hand"]').tap();
+    await expect(page.locator('#field')).toHaveAttribute('data-hand', 'left');
+    await page.locator('#close').tap();
+    const mirrored = await drive.boundingBox();
+    const tools = await page.locator('.field-tools').boundingBox();
+    expect(mirrored.x + mirrored.width).toBeLessThan(195);
+    expect(tools.x).toBeGreaterThanOrEqual(mirrored.x + mirrored.width - 1);
+    await page.reload();
+    await page.locator('#start').tap();
+    await expect(page.locator('#field')).toHaveAttribute('data-hand', 'left');
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+});
+
+test('workshop previews a locked rank and the expanded geology yields real benitoite', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const errors = watchErrors(page);
+  const early = createGame(createState(42));
+  for (let step = 0; step < 8; step++) expect(driveTile(early, 0, 1)).toBe(true);
+  for (let step = 0; step < 8; step++) expect(driveTile(early, 0, -1)).toBe(true);
+  expect(early.sell()).toBeGreaterThan(0);
+  expect(early.buy('drill')).toBe(true);
+  expect(early.buy('drill')).toBe(true);
+  await setSave(page, early.state, { quality: 'high' });
+  await start(page);
+  await page.locator('#base').click();
+  const purchase = page.locator('[data-focus="drill"]');
+  const row = purchase.locator('..');
+  await expect(row).toContainText('Бур · Ур. 3/20');
+  await expect(row).toContainText('Новая порода · Базальт');
+  await expect(row).toContainText('Откроется при глубине 48 м');
+  await expect(purchase).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath('workshop-rank-preview.png') });
+
+  const geology = benitoiteWorld();
+  const previous = geology.discovered.benitoite ?? 0;
+  await page.evaluate(({ key, snapshot }) => localStorage.setItem(key, snapshot), {
+    key: SAVE_KEY, snapshot: encodeSave(geology),
+  });
+  await page.reload();
+  await page.locator('#start').click();
+  await expect(page.locator('#region')).toHaveText('Гнейсовый пояс');
+  expect(await readDepth(page)).toBe(geology.y * METERS_PER_TILE);
+  await page.keyboard.press('KeyC');
+  await expect(page.locator('#scan')).toHaveAttribute('aria-pressed', 'true');
+  await shot(page, 'landscape-05-gneiss-benitoite-vein');
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('#notice')).toContainText(/Бенитоит ×\d/);
+  await expect.poll(() => readDepth(page)).toBe((geology.y + 1) * METERS_PER_TILE);
+  await page.locator('#log').click();
+  await expect(page.getByRole('dialog').getByText('Бенитоит', { exact: true })).toBeVisible();
+  expect((await readSave(page)).discovered.benitoite).toBeGreaterThan(previous);
+  expect(errors).toEqual([]);
+});
+
+test('workshop guarantees recovery when the starter strata have been exhausted', async ({ page }) => {
+  const errors = watchErrors(page);
+  const state = createState(1);
+  state.depthRecord = 17 * METERS_PER_TILE;
+  state.credits = 52;
+  for (let index = WIDTH; index < WIDTH * 18; index++) state.removed[index] = true;
+  await setSave(page, state);
+  await start(page);
+  await page.locator('#base').click();
+  await expect(page.getByText('Бур · Ур. 1/20', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Принять помощь', exact: true }).click();
+  await expect(page.getByText('Бур · Ур. 2/20', { exact: true })).toBeVisible();
+  const saved = await readSave(page);
+  expect(saved.credits).toBe(0);
+  expect(saved.upgrades.drill).toBe(2);
+  expect(errors).toEqual([]);
+});
+
 test('mouse input and a damaged primary save recover through the browser', async ({ page }) => {
   const errors = watchErrors(page);
   const backup = createState(42);
@@ -299,9 +522,8 @@ test('mouse input and a damaged primary save recover through the browser', async
   await start(page);
   await expect(page.getByRole('status')).toContainText('восстановлен из резервного');
   expect(await readCredits(page)).toBe(256);
-  const box = await page.locator('.drive-down').boundingBox();
-  expect(box).toBeTruthy();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const point = await joystickPoint(page, 'down');
+  await page.mouse.move(point.x, point.y);
   await descend(page, {
     down: () => page.mouse.down(), up: () => page.mouse.up(),
   }, 8);
@@ -466,7 +688,7 @@ test('record real desktop and touch expeditions from drilling to sale', async ({
       await page.waitForTimeout(900);
 
       const direction = mobile
-        ? await touch(page, await context.newCDPSession(page), '.drive-down')
+        ? touchJoystick(page, await context.newCDPSession(page))
         : keyboard(page, 'ArrowDown');
       await descend(page, direction, 36);
       await expect(page.locator('#cargo')).not.toHaveAttribute('aria-valuenow', '0');

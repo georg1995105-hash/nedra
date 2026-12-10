@@ -1,6 +1,7 @@
 import { BIOMES, biomeAt, HEIGHT, ROCKS, tileAt, WIDTH } from './core/world.js';
 
 const rockIds = Object.keys(ROCKS).filter(id => id !== 'air');
+const atlasMaterials = ['loam','shale','granite','basalt','obsidian','crystal'];
 const tileWidth = 0.5;
 const directions = [
   { dx:0, dy:-1, from:[-.5,-.5], to:[.5,-.5] },
@@ -82,7 +83,13 @@ function collectScene(state,bounds) {
         continue;
       }
 
-      if (tile.ore) ores.push({x,y,ore:tile.ore,richness:tile.richness,exposed:neighbors.some(Boolean)});
+      if (tile.ore) {
+        const opening = neighbors.reduce((mask,open,side) => open ? mask | (1 << side) : mask,0);
+        const dx = (grit(x,y,8)-.5)*.24 + (Number(neighbors[1])-Number(neighbors[3]))*.12;
+        const dy = (grit(x,y,5)-.5)*.21 + (Number(neighbors[2])-Number(neighbors[0]))*.12;
+        ores.push({x,y,ore:tile.ore,richness:tile.richness,opening,dx,dy,
+          rotation:(grit(x,y,9)-.5)*2.37,variant:grit(x,y,58)});
+      }
       if (tile.rock === biome.secondary) {
         const points = seams.get(tile.rock) ?? [];
         points.push({x,y});
@@ -187,9 +194,21 @@ function materialSurface(image,rock,row) {
 function patternSet(g,surfaces,sample,xShift,yShift) {
   return Object.fromEntries(rockIds.map((id,i) => {
     const pattern = g.createPattern(surfaces[id],'repeat');
-    pattern.setTransform({a:sample*1.23,d:sample,e:xShift+i*.49,f:yShift+i*.218});
+    const stretch = id === 'gneiss' ? 1.65 : 1.23;
+    pattern.setTransform({a:sample*stretch,d:sample,e:xShift+i*.49,f:yShift+i*.218});
     return [id,pattern];
   }));
+}
+
+function tintedMaterial(source,color) {
+  const surface = canvasOf(source.width);
+  const g = surface.getContext('2d',{alpha:false});
+  g.drawImage(source,0,0);
+  g.globalCompositeOperation = 'color';
+  g.globalAlpha = .72;
+  g.fillStyle = color;
+  g.fillRect(0,0,surface.width,surface.height);
+  return surface;
 }
 
 function blendStamp() {
@@ -217,36 +236,64 @@ function segmentPath(left,right,cut,offset = 0) {
   return path;
 }
 
+function drawDeposit(g,found,atlas,opacity,reflection = false) {
+  const {size,surface,rows,variants,reflectionRow} = atlas;
+  const {x,y,dx,dy,ore,richness,rotation,variant} = found;
+  const scale = .57 + .22*Math.min(3,richness);
+  g.save();
+  g.globalAlpha = opacity;
+  g.translate(x+dx,y+dy);
+  g.rotate(rotation);
+  g.drawImage(surface,Math.floor(variant*variants)*size,rows.get(ore)*size+(reflection ? reflectionRow : 0),size,size,
+    -scale/2,-scale/2,scale,scale);
+  g.restore();
+}
+
 function traceDeposits(g,scene,view,atlas) {
   const {visual,state} = view.game;
-  const radius = view.scanning ? view.game.stats.scanRadius : 2;
+  const radius = view.scanning ? Math.min(view.game.stats.scanRadius,5) : 1.9;
   for (const found of scene.ores) {
-    const {x,y,ore,richness,exposed} = found;
+    const {x,y,opening} = found;
     const distance = Math.hypot(x-visual.x,y-visual.y);
-    const maxDistance = exposed ? 3.75 : radius;
+    const maxDistance = opening ? 3.8 : radius;
     const tutorial = state.depthRecord < 8 && Math.abs(state.x-x) < 1.1 && y <= 2;
     if (distance > maxDistance + .35 && !tutorial) continue;
-    const alpha = tutorial ? .86 : Math.min(1,Math.max(0,(maxDistance+.36-distance)*1.8));
-    const variety = Math.floor(grit(x,y,58)*8);
-    const spriteScale = richness > 1 ? 1.17 : .91;
-    g.save();
-    g.globalAlpha = alpha;
-    g.translate(x+(grit(x,y,8)-.5)*.29,y+(grit(x,y,5)-.5)*.22);
-    // Offset and rotate the material instead of centering every deposit on a grid cell.
-    g.rotate((grit(x,y,9)-.5)*1.85);
-    g.drawImage(atlas.surface,variety*96,atlas.rows.get(ore)*96,96,96,
-      -spriteScale/2,-spriteScale/2,spriteScale,spriteScale);
-    if (view.detail && ore !== 'coal' && richness > 1 && distance < 2.45) {
-      const flare = Math.sin(view.time*2.7+variety*3);
-      if (flare > .92) {
-        const size = (flare-.92)*.55;
-        g.fillStyle = '#fff4d2c2';
-        g.fillRect(.04-size/2,-.07,size,.015);
-        g.fillRect(.04,-.07-size/2,.015,size);
+    const alpha = tutorial ? .86 : Math.min(opening ? 1 : .79, (maxDistance+.36-distance)*1.8);
+    drawDeposit(g,found,atlas,alpha);
+  }
+}
+
+function reflectionAt(found,lamp,state) {
+  if (!found.opening || Math.hypot(found.x-lamp.x,found.y-lamp.y) > lamp.reach+.6) return 0;
+  let strength = 0;
+  for (const [side,face] of directions.entries()) {
+    if (!(found.opening & (1 << side))) continue;
+    const dx = found.x+face.dx*.44-lamp.x;
+    const dy = found.y+face.dy*.44-lamp.y;
+    const along = dx*lamp.dx+dy*lamp.dy;
+    if (along <= .06 || along >= lamp.reach || dx*face.dx+dy*face.dy >= -.035) continue;
+    const across = Math.abs(dx*lamp.dy-dy*lamp.dx);
+    const width = .20+along*.42;
+    if (across >= width) continue;
+
+    // Sample the intervening tunnel so polished faces behind a wall stay dark.
+    const distance = Math.hypot(dx,dy);
+    const step = .27/distance;
+    let blocked = false;
+    for (let t = step; t < 1-step*.38; t += step) {
+      const x = Math.round(lamp.x+dx*t), y = Math.round(lamp.y+dy*t);
+      if (x === found.x && y === found.y) continue;
+      if (worldTile(state,x,y).rock !== 'air') {
+        blocked = true;
+        break;
       }
     }
-    g.restore();
+    if (!blocked) {
+      const power = (1-across/width)**1.4 * (1-along/lamp.reach)**.75;
+      strength = Math.max(strength,power);
+    }
   }
+  return strength;
 }
 
 function strataFill(g,scene,patterns) {
@@ -405,7 +452,11 @@ export function createTerrain(g,material,oreAtlas) {
   let maskScale = 1;
 
   function setMaterials(image) {
-    const surfaces = Object.fromEntries(rockIds.map((rock,row) => [rock,materialSurface(image,rock,row)]));
+    const samples = Object.fromEntries(atlasMaterials.map((rock,row) => [rock,materialSurface(image,rock,row)]));
+    const surfaces = Object.fromEntries(rockIds.map(rock => {
+      const { material,color } = ROCKS[rock];
+      return [rock,material ? tintedMaterial(samples[material],color) : samples[rock]];
+    }));
     primary = patternSet(g,surfaces,.0119,-.4,-.13);
     secondary = patternSet(blend,surfaces,.0094,.21,1.27);
     backdrop = patternSet(g,surfaces,.013,.2,1.14);
@@ -469,5 +520,22 @@ export function createTerrain(g,material,oreAtlas) {
     return scene;
   }
 
-  return { draw,resize,setMaterials };
+  function reflectDeposits(view,scene,lamp) {
+    let painting = false;
+    for (const found of scene.ores) {
+      const power = reflectionAt(found,lamp,view.game.state);
+      if (power < .04) continue;
+      if (!painting) {
+        painting = true;
+        g.save();
+        worldTransform(g,view);
+        g.clip(scene.solid);
+        g.globalCompositeOperation = 'screen';
+      }
+      drawDeposit(g,found,oreAtlas,Math.min(1,power*1.28),true);
+    }
+    if (painting) g.restore();
+  }
+
+  return { draw,reflectDeposits,resize,setMaterials };
 }

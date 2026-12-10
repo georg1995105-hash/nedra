@@ -1,7 +1,8 @@
-import { ACHIEVEMENTS, createGame, METERS_PER_TILE, UPGRADES } from './core/game.js';
+import { ACHIEVEMENTS, createGame, DRILL_CLASS_RANKS, MAX_LEVEL, METERS_PER_TILE, UPGRADES } from './core/game.js';
 import { loadGame, saveGame } from './core/save.js';
-import { BIOMES, biomeAt, HEIGHT, ORES } from './core/world.js';
+import { BIOMES, biomeAt, HEIGHT, ORES, ROCKS, tileAt, WIDTH } from './core/world.js';
 import { createAudio } from './audio.js';
+import { attachJoystick } from './joystick.js';
 import { translator } from './locale.js';
 import { createPlatform } from './platform.js';
 import { createRenderer } from './render.js';
@@ -23,7 +24,7 @@ const game = createGame(loaded.state);
 const audio = createAudio();
 const held = new Map();
 const resetFocus = new Map();
-const drives = [...document.querySelectorAll('[data-drive]')];
+const drive = $('drive');
 const compactControls = matchMedia('(max-width: 600px), (pointer: coarse) and (max-width: 1100px)');
 const field = $('field');
 const backdrop = $('dialog-backdrop');
@@ -51,6 +52,7 @@ let language = locale(read('language') ?? (navigator.language.startsWith('ru') ?
 let t = translator(language);
 let formatter = new Intl.NumberFormat(language);
 let sound = read('sound') !== 'off';
+let hand = read('hand') === 'left' ? 'left' : 'right';
 let qualityPref = read('quality') ?? 'auto';
 let quality = qualityPref === 'low' || (qualityPref === 'auto' &&
   (navigator.deviceMemory <= 2 || navigator.hardwareConcurrency <= 4 ||
@@ -75,8 +77,11 @@ let breakAvailableAt = 180;
 let previousHud = '';
 let saleCount = 0;
 let swipe;
+let surveyCache;
 
 audio.enable(sound);
+field.dataset.hand = hand;
+$('max-depth').textContent = (HEIGHT-1)*METERS_PER_TILE;
 $('energy').setAttribute('aria-labelledby', 'energy-label');
 $('cargo').setAttribute('aria-labelledby', 'cargo-label');
 $('hull').setAttribute('aria-labelledby', 'hull-label');
@@ -171,11 +176,15 @@ function syncActivity() {
 
 function updateDrive() {
   const input = [...held.values()].at(-1) ?? noDirection;
-  for (const node of drives) node.setAttribute('aria-pressed', String(node.dataset.drive === `${input.x},${input.y}`));
+  if (input.x) drive.dataset.direction = input.x < 0 ? 'left' : 'right';
+  else if (input.y) drive.dataset.direction = input.y < 0 ? 'up' : 'down';
+  else delete drive.dataset.direction;
 }
 
 function clearControls() {
   held.clear();
+  joystick.reset();
+  if (swipe && canvas.hasPointerCapture(swipe.id)) canvas.releasePointerCapture(swipe.id);
   swipe = null;
   updateDrive();
 }
@@ -220,7 +229,9 @@ function consumeEvents() {
         break;
       }
       case 'surface': toast('surfaced'); audio.cue('surface'); flush(); break;
-      case 'rescue': toast('rescued', { value: event.lost }); flush(); break;
+      case 'rescue': toast(event.compensation ? 'rescuedWithSalvage' : 'rescued', {
+        value: event.lost, credits: formatter.format(event.compensation),
+      }); flush(); break;
       case 'achievement': toast('unlocked', { name: nameOf(ACHIEVEMENTS[event.id]), value: event.reward }); audio.cue('achievement'); break;
       case 'dig': renderer?.burst(event,game.visual); audio.cue(event.type); break;
       case 'upgrade': case 'sale': audio.cue(event.type); break;
@@ -231,18 +242,71 @@ function consumeEvents() {
 function currentTask() {
   const { state, stats } = game;
   if (game.returning) return ['ascending', 'ascendingHelp'];
+  if (game.onSurface && game.cargoCount) return ['deliverTask','deliverHelp'];
   if (!game.onSurface && (game.cargoCount >= stats.capacity || state.energy <= game.returnCost + stats.energy * .14 || state.hull < 4)) return ['returnTask', 'returnHelp'];
-  if (!state.soldTotal) return game.cargoCount ? ['sellTask','sellHelp'] : ['firstTask','firstHelp'];
+  const firstControls = compactControls.matches ? 'firstHelpTouch' : 'firstHelp';
+  if (!state.soldTotal && !game.cargoCount) return ['firstTask',firstControls];
+  if (stats.drill < 2) {
+    const cost = game.upgradeQuote('drill').cost;
+    const saleBonus = state.achievements.firstSale ? 0 : ACHIEVEMENTS.firstSale.reward;
+    const shortfall = Math.max(0,cost-state.credits-game.sellValue-saleBonus);
+    if (game.cargoCount && !shortfall) return ['sellTask','sellHelp'];
+    if (game.onSurface && state.credits >= cost) return ['drillTask','drillHelp'];
+    return shortfall ? ['collectTask','collectHelp',{ value: formatter.format(shortfall) }] : ['sellTask','sellHelp'];
+  }
   if (state.depthRecord < 72) return ['upgradeTask','upgradeHelp'];
-  const target = [...BIOMES.slice(1).map(b => b.from * METERS_PER_TILE), (HEIGHT-1)*METERS_PER_TILE].find(depth => depth > state.depthRecord);
-  return target ? ['deepTask','deepHelp',{ value: target }] : ['completeTask','completeHelp'];
+  const nextBiome = BIOMES.find(biome => biome.from * METERS_PER_TILE > state.depthRecord);
+  const nextRock = nextBiome && ROCKS[nextBiome.rock];
+  if (nextRock && nextBiome.from * METERS_PER_TILE - state.depthRecord <= 16 && nextRock.drill > stats.drill) {
+    const drill = game.upgradeQuote('drill');
+    const level = DRILL_CLASS_RANKS[nextRock.drill-1];
+    return ['strataTask',drill.available ? 'strataWorkshop' : 'strataSurvey',{ rock:nameOf(nextRock), level }];
+  }
+  const bottom = (HEIGHT-1)*METERS_PER_TILE;
+  if (state.depthRecord < bottom) return ['deepTask','deepHelp',{ value:nextBiome ? nextBiome.from * METERS_PER_TILE : bottom }];
+  if (!state.achievements.masterCatalog) return ['completeTask','completeHelp'];
+  if (Object.values(state.upgrades).some(rank => rank < MAX_LEVEL)) return ['maxWorkshopTask','maxWorkshopHelp'];
+  return ['allGoalsTask','journalHelp'];
+}
+
+function surveyMessage() {
+  const {state,stats} = game;
+  const range = stats.scanRadius;
+  const key = `${state.x},${state.y},${range},${stats.drill},${language}`;
+  if (surveyCache?.key === key) return surveyCache.message;
+  let best = null;
+  let score = 0;
+  for (let y = Math.max(1,state.y-range); y < Math.min(HEIGHT,state.y+range+1); y++) {
+    for (let x = Math.max(0,state.x-range); x < Math.min(WIDTH,state.x+range+1); x++) {
+      const dx = x-state.x, dy = y-state.y;
+      const distance = Math.hypot(dx,dy);
+      if (distance > range) continue;
+      const tile = tileAt(state,x,y);
+      if (!tile.ore || ROCKS[tile.rock].drill > stats.drill) continue;
+      const value = ORES[tile.ore].value*tile.richness/(1+distance*.09);
+      if (value <= score) continue;
+      score = value;
+      best = {dx,dy,distance,ore:tile.ore};
+    }
+  }
+  let message = t('scanTip');
+  if (best) {
+    const bearing = ['→','↘','↓','↙','←','↖','↑','↗'];
+    const index = (Math.round(Math.atan2(best.dy,best.dx)*4/Math.PI)+8)%8;
+    message = t('surveyDeposit',{
+      name:nameOf(ORES[best.ore]), arrow:bearing[index], distance:Math.ceil(best.distance*METERS_PER_TILE),
+    });
+  }
+  surveyCache = {key,message};
+  return message;
 }
 
 function updateHud() {
   const { state, stats } = game;
   const scanActive = gameTime < scanUntil;
   const displayed = [state.y,Math.ceil(state.energy),Math.ceil(state.hull),game.cargoCount,state.credits,
-    state.depthRecord,state.soldTotal,game.returning,game.onSurface,scanActive,quality,language];
+    state.depthRecord,state.soldTotal,state.upgrades.drill,game.returning,game.onSurface,
+    scanActive,scanActive ? state.x : null,compactControls.matches,quality,language];
   const signature = displayed.join('|');
   if (signature === previousHud) return;
   previousHud = signature;
@@ -255,7 +319,8 @@ function updateHud() {
   ]) {
     const current = Math.ceil(Math.max(0,raw));
     const metric = $(label);
-    metric.textContent = `${current}/${max}`;
+    const ratio = `${current}/${max}`;
+    metric.textContent = compactControls.matches && ratio.length > 7 ? current : ratio;
     metric.setAttribute('aria-valuenow', current);
     metric.setAttribute('aria-valuemax', max);
     metric.toggleAttribute('data-low', label === 'cargo' ? current >= max : current < max * .22);
@@ -264,13 +329,24 @@ function updateHud() {
   $('scale-position').style.top = `${1+state.y / (HEIGHT-1)*96}%`;
   $('scan').setAttribute('aria-pressed', String(scanActive));
   $('scan-legend').hidden = !scanActive;
-  $('scan-legend').textContent = t('scanTip');
   $('brief-scan').hidden = !scanActive;
-  $('brief-scan').textContent = t('scanTip');
+  if (scanActive) {
+    const hint = surveyMessage();
+    $('scan-legend').textContent = hint;
+    $('brief-scan').textContent = hint;
+  }
   const [title, help, detail] = currentTask();
   $('brief-label').textContent = t('task');
   $('brief-title').textContent = t(title,detail);
-  $('brief-detail').textContent = t(help);
+  $('brief-detail').textContent = t(help,detail);
+  const base = $('base');
+  const action = game.returning ? 'stop' : game.onSurface ? (game.cargoCount ? 'sell' : 'workshop') : 'climb';
+  const label = { stop:'stopClimb',sell:'deliver',workshop:'workshop',climb:'climb' };
+  base.dataset.action = action;
+  base.disabled = !game.onSurface && state.y === 0;
+  if (action === 'stop') base.removeAttribute('aria-haspopup');
+  else base.setAttribute('aria-haspopup','dialog');
+  $('base-label').textContent = t(label[action]);
 }
 
 function loop(now) {
@@ -321,13 +397,42 @@ function actionRow(...actions) {
 function addRow(label, help, action) {
   const row = el('div',null,'row');
   const text = el('div');
-  text.append(el('strong',label),el('small',help));
+  text.append(el('strong',label));
+  if (help) text.append(el('small',help));
   row.append(text);
   if (action) row.append(action);
   content.append(row);
 }
 
+function upgradeEffect(id,next) {
+  const current = game.stats;
+  if (id === 'drill' && next.drill > current.drill) {
+    const rock = Object.values(ROCKS).find(rock => rock.drill === next.drill);
+    if (rock) return t('rockAccess',{ rock:nameOf(rock) });
+  }
+  const growth = (key,unit,factor = 1) => t('statGrowth',{
+    unit:t(unit), now:formatter.format(current[key]*factor), next:formatter.format(next[key]*factor),
+  });
+  const speed = (key,unit) => t('speedGrowth',{
+    unit:t(unit), value:formatter.format((next[key]/current[key]-1)*100),
+  });
+  if (id === 'drill' && next.drillSpeed > current.drillSpeed) return speed('drillSpeed','drillSpeed');
+  if (id === 'battery') return growth('energy','energy');
+  if (id === 'cargo') return growth('capacity','cargo');
+  if (id === 'scanner' && next.scanRadius > current.scanRadius) return growth('scanRadius','radius',METERS_PER_TILE);
+  if (id === 'scanner' && next.scanDuration > current.scanDuration) return growth('scanDuration','scanDuration');
+  if (id === 'motor' && next.hull > current.hull) return growth('hull','hull');
+  if (id === 'motor' && next.speedFactor > current.speedFactor) return speed('speedFactor','driveSpeed');
+  return t(id+'Info');
+}
+
 function openBase() {
+  if (game.returning) {
+    game.cancelReturn();
+    updateHud();
+    return;
+  }
+  if (game.state.y === 0 && !game.onSurface) return;
   setModal(game.onSurface ? 'base' : 'aid',$('base'));
 }
 
@@ -406,9 +511,24 @@ function renderDialog(moveFocus = false) {
       actionRow(sale,...(platform?.canReward() ? [button(t('double'),() => void reward('sell'),'secondary',false,'double')] : []));
     } else content.append(el('p',t('empty')));
     content.append(el('h3',t('workshop')));
+    const recovery = game.drillRecoveryQuote();
     for (const [id, definition] of Object.entries(UPGRADES)) {
       const quote = game.upgradeQuote(id);
-      addRow(`${nameOf(definition)} · ${t('level',quote)}`,t(id+'Info'),
+      const help = quote.nextStats ? upgradeEffect(id,quote.nextStats) : t(id+'Info');
+      const label = `${nameOf(definition)} · ${t('level',quote)}/${quote.max}`;
+      if (id === 'drill' && recovery) {
+        addRow(label,t('drillRecovery',{ value:formatter.format(recovery) }),button(t('fundedUpgrade'),() => {
+          game.recoverDrill(); consumeEvents(); updateHud(); flush(); renderDialog();
+        },'secondary',false,id));
+        continue;
+      }
+      let unlock = '';
+      if (quote.requiredDepth > game.state.depthRecord) {
+        unlock = t('unlockDepth',{ depth:formatter.format(quote.requiredDepth) });
+      } else if (quote.cost > game.state.credits) {
+        unlock = t('needCredits',{ value:formatter.format(quote.cost-game.state.credits) });
+      }
+      addRow(label,[help,unlock].filter(Boolean).join(' · '),
         button(quote.cost === null ? t('maximum') : `${t('improve')} · ${formatter.format(quote.cost)}`,() => {
           game.buy(id); consumeEvents(); updateHud(); flush(); renderDialog();
         },'secondary',!quote.available,id));
@@ -459,7 +579,16 @@ function renderDialog(moveFocus = false) {
   }
   if (modal === 'pause') {
     const settings = { auto: 'auto', low: 'low', high: 'detailed' };
+    actionRow(button(t('resume'),() => setModal(null),'primary'));
     content.append(el('p',t('keyHelp')));
+    if (compactControls.matches) {
+      addRow(t('hand'),'',button(t(hand === 'left' ? 'leftHand' : 'rightHand'),() => {
+        hand = hand === 'left' ? 'right' : 'left';
+        field.dataset.hand = hand;
+        remember('hand',hand);
+        renderDialog();
+      },'secondary',false,'hand'));
+    }
     addRow(t('sound'),'',button(t(sound ? 'on' : 'off'),() => {
       sound = !sound; remember('sound',sound ? 'on' : 'off'); audio.enable(sound); renderDialog();
     },'secondary',false,'sound'));
@@ -470,7 +599,7 @@ function renderDialog(moveFocus = false) {
       remember('quality',qualityPref); slowFrames = 0; resize(); renderDialog();
     },'secondary',false,'quality'));
     addRow(t('language'),'',button(language === 'ru' ? 'Русский' : 'English',toggleLanguage,'secondary',false,'language'));
-    actionRow(button(t('resume'),() => setModal(null),'primary'),button(t('titleMenu'),exit));
+    actionRow(button(t('titleMenu'),exit));
   }
   content.scrollTop = scroll;
   if (moveFocus) $('close').focus();
@@ -485,7 +614,7 @@ function resize() {
 
 function scan() {
   if (!gameplayActive()) return;
-  scanUntil = gameTime < scanUntil ? gameTime : gameTime + 5.2;
+  scanUntil = gameTime < scanUntil ? gameTime : gameTime + (game.stats.scanDuration ?? 5.2);
   if (gameTime < scanUntil) audio.cue('scan');
   updateHud();
 }
@@ -522,7 +651,11 @@ $('scan').addEventListener('click',scan);
 $('log').addEventListener('click',() => setModal('log',$('log')));
 $('pause').addEventListener('click',() => setModal('pause',$('pause')));
 $('close').addEventListener('click',() => { if (!busy) setModal(null); });
-window.addEventListener('resize',resize);
+window.addEventListener('resize',() => {
+  clearControls();
+  if (isInField) { updateHud(); resize(); }
+  if (modal === 'pause') renderDialog();
+});
 window.addEventListener('blur',clearControls);
 window.addEventListener('pagehide',flush);
 document.addEventListener('visibilitychange',syncActivity);
@@ -551,28 +684,14 @@ window.addEventListener('keydown', event => {
 });
 window.addEventListener('keyup',event => release(event.code));
 
-for (const node of drives) {
-  const [x,y] = node.dataset.drive.split(',').map(Number);
-  node.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || !gameplayActive()) return;
-    event.preventDefault();
-    node.setPointerCapture(event.pointerId);
-    useInput(event.pointerId,{ x,y });
-  });
-  for (const type of ['pointerup','pointercancel','lostpointercapture']) {
-    node.addEventListener(type,event => release(event.pointerId));
-  }
-  node.addEventListener('keydown',event => {
-    if (!['Space','Enter'].includes(event.code) || event.repeat) return;
-    event.preventDefault();
-    useInput('drive-'+event.code,{ x,y });
-  });
-  node.addEventListener('keyup',event => release('drive-'+event.code));
-  node.addEventListener('blur',() => { release('drive-Space'); release('drive-Enter'); });
-}
+const joystick = attachJoystick(drive,$('joystick-knob'),{
+  enabled:gameplayActive,
+  move:direction => useInput('joystick',direction),
+  stop:() => release('joystick'),
+});
 
 canvas.addEventListener('pointerdown',event => {
-  if (event.button !== 0 || swipe || !gameplayActive()) return;
+  if (event.button !== 0 || event.pointerType === 'touch' || swipe || !gameplayActive()) return;
   canvas.setPointerCapture(event.pointerId);
   swipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
 });

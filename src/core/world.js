@@ -1,5 +1,6 @@
 export const WIDTH = 63;
-export const HEIGHT = 181;
+export const LEGACY_BOTTOM = 180;
+export const HEIGHT = 301;
 export const HUB_X = Math.floor(WIDTH / 2);
 
 export const ROCKS = Object.freeze({
@@ -10,6 +11,9 @@ export const ROCKS = Object.freeze({
   basalt: { name: 'Базальт', en: 'Basalt', drill: 3, time: 0.57, energy: 3.30, wear: 1.60, color: '#414248' },
   obsidian: { name: 'Обсидиан', en: 'Obsidian', drill: 4, time: 0.67, energy: 4.05, wear: 2.05, color: '#433548' },
   crystal: { name: 'Кварцит', en: 'Quartzite', drill: 5, time: 0.74, energy: 4.70, wear: 2.65, color: '#395957' },
+  gneiss: { name: 'Гнейс', en: 'Gneiss', drill: 6, time: 0.79, energy: 5.20, wear: 2.90, color: '#746153', material: 'granite' },
+  peridotite: { name: 'Перидотит', en: 'Peridotite', drill: 7, time: 0.85, energy: 5.75, wear: 3.20, color: '#59634a', material: 'basalt' },
+  eclogite: { name: 'Эклогит', en: 'Eclogite', drill: 8, time: 0.91, energy: 6.35, wear: 3.55, color: '#545067', material: 'obsidian' },
 });
 
 export const ORES = Object.freeze({
@@ -21,14 +25,22 @@ export const ORES = Object.freeze({
   emerald: { name: 'Изумруд', en: 'Emerald', value: 95, color: '#73e0ac' },
   diamond: { name: 'Алмаз', en: 'Diamond', value: 145, color: '#9ee5ec' },
   iridium: { name: 'Иридий', en: 'Iridium', value: 240, color: '#d3b9fa' },
+  benitoite: { name: 'Бенитоит', en: 'Benitoite', value: 315, color: '#6283fa' },
+  sulfur: { name: 'Самородная сера', en: 'Native Sulfur', value: 390, color: '#dce956' },
+  rhodium: { name: 'Родий', en: 'Rhodium', value: 610, color: '#f49bd6' },
 });
+
+export const LEGACY_ORES = Object.freeze(['coal', 'copper', 'silver', 'gold', 'ruby', 'emerald', 'diamond', 'iridium']);
 
 export const BIOMES = Object.freeze([
   { id: 'foothills', name: 'Предгорье', en: 'Foothills', from: 0, to: 17, color: '#9d7553', rock: 'loam', secondary: 'shale', ores: ['coal', 'copper', 'silver'] },
   { id: 'granite', name: 'Гранитный пояс', en: 'Granite Belt', from: 18, to: 43, color: '#7d8886', rock: 'granite', secondary: 'shale', ores: ['copper', 'silver', 'gold', 'ruby'] },
   { id: 'basalt', name: 'Базальтовые залы', en: 'Basalt Halls', from: 44, to: 77, color: '#a67b61', rock: 'basalt', secondary: 'granite', ores: ['silver', 'gold', 'ruby', 'emerald'] },
   { id: 'rift', name: 'Чёрный разлом', en: 'Black Rift', from: 78, to: 119, color: '#a286a1', rock: 'obsidian', secondary: 'basalt', ores: ['gold', 'ruby', 'emerald', 'diamond'] },
-  { id: 'crystal', name: 'Кристаллический щит', en: 'Crystal Shield', from: 120, to: HEIGHT - 1, color: '#76a99b', rock: 'crystal', secondary: 'obsidian', ores: ['ruby', 'emerald', 'diamond', 'iridium'] },
+  { id: 'crystal', name: 'Кристаллический щит', en: 'Crystal Shield', from: 120, to: LEGACY_BOTTOM, color: '#76a99b', rock: 'crystal', secondary: 'obsidian', ores: ['ruby', 'emerald', 'diamond', 'iridium'] },
+  { id: 'gneiss', name: 'Гнейсовый пояс', en: 'Gneiss Belt', from: 181, to: 218, color: '#ba9472', rock: 'gneiss', secondary: 'crystal', ores: ['diamond', 'benitoite', 'diamond', 'iridium'] },
+  { id: 'mantle', name: 'Оливиновая мантия', en: 'Olivine Mantle', from: 219, to: 257, color: '#a7b575', rock: 'peridotite', secondary: 'gneiss', ores: ['benitoite', 'sulfur', 'iridium', 'sulfur'] },
+  { id: 'eclogite', name: 'Эклогитовая бездна', en: 'Eclogite Abyss', from: 258, to: HEIGHT - 1, color: '#aa94aa', rock: 'eclogite', secondary: 'peridotite', ores: ['benitoite', 'sulfur', 'iridium', 'rhodium'] },
 ]);
 
 const AIR = Object.freeze({ rock: 'air', ore: null, richness: 0 });
@@ -95,7 +107,8 @@ function guaranteedDeposit(x, y, biome) {
   }
   if (x === HUB_X - 1 && y === 3) return { ore: 'coal', richness: 2 };
   if (x === HUB_X + 1 && y === 7) return { ore: 'copper', richness: 2 };
-  if (x === HUB_X && y === HEIGHT - 1) return { ore: 'iridium', richness: 3 };
+  if (x === HUB_X && y === LEGACY_BOTTOM) return { ore: 'iridium', richness: 3 };
+  if (x === HUB_X && y === HEIGHT - 1) return { ore: 'rhodium', richness: 3 };
   if (biome.from > 0 && y > biome.from && Math.abs(x - HUB_X) <= 1) {
     const depth = y - biome.from;
     if (depth % 10 === 2 && x === HUB_X) return { ore: biome.ores[1], richness: 2 };
@@ -105,33 +118,30 @@ function guaranteedDeposit(x, y, biome) {
   return null;
 }
 
-function generateWorld(seed) {
-  const world = [];
-  for (let y = 0; y < HEIGHT; y++) {
-    const biome = biomeAt(y);
-    for (let x = 0; x < WIDTH; x++) {
-      if (y === 0) {
-        world.push(AIR);
-        continue;
-      }
-      const gate = y === biome.from;
-      const guaranteed = guaranteedDeposit(x, y, biome);
-      if (!gate && !guaranteed && y >= 5 && chamber(seed, x, y)) {
-        world.push(AIR);
-        continue;
-      }
+function generateRow(seed, y) {
+  if (y === 0) return Array(WIDTH).fill(AIR);
+  const biome = biomeAt(y);
+  const gate = y === biome.from;
+  const row = [];
+  for (let x = 0; x < WIDTH; x++) {
+    const guaranteed = guaranteedDeposit(x, y, biome);
+    if (!gate && !guaranteed && y >= 5 && chamber(seed, x, y)) {
+      row.push(AIR);
+    } else {
       const rock = !gate && noise(seed, x, y, 30) < 0.32 ? biome.secondary : biome.rock;
-      world.push(Object.freeze({ rock, ...(guaranteed ?? deposit(seed, x, y, biome)) }));
+      row.push(Object.freeze({ rock, ...(guaranteed ?? deposit(seed, x, y, biome)) }));
     }
   }
-  return world;
+  return row;
 }
 
 export function tileAt(state, x, y) {
   if (!isValidTile(x, y) || state.removed?.[tileIndex(x, y)] === true) return AIR;
   if (!WORLD_CACHE.has(state.seed)) {
     if (WORLD_CACHE.size >= 2) WORLD_CACHE.delete(WORLD_CACHE.keys().next().value);
-    WORLD_CACHE.set(state.seed, generateWorld(state.seed));
+    WORLD_CACHE.set(state.seed, []);
   }
-  return WORLD_CACHE.get(state.seed)[tileIndex(x, y)];
+  const rows = WORLD_CACHE.get(state.seed);
+  rows[y] ??= generateRow(state.seed, y);
+  return rows[y][x];
 }

@@ -6,6 +6,31 @@ const TILE = 96;
 const variants = 8;
 const oreIds = Object.keys(ORES);
 
+const mineralForms = {
+  lamina: [[-1,-.38],[-.50,-.82],[.55,-.75],[1,-.21],[.72,.59],[-.30,.72],[-.93,.36]],
+  nodule: [[-.91,-.20],[-.50,-.83],[.24,-.97],[.48,-.64],[.93,-.33],[1,.36],[.48,.78],[-.30,.91],[-.83,.57]],
+  flake: [[-1,-.29],[-.68,-.65],[.19,-.51],[.83,-.96],[1,-.13],[.51,.64],[-.51,.83]],
+  barrel: [[-.64,-.91],[.41,-.98],[.91,-.46],[.92,.46],[.38,.86],[-.62,.75],[-.91,.20],[-.91,-.45]],
+  prism: [[-.53,-.90],[.24,-1],[.63,-.69],[.64,.72],[.28,.97],[-.37,.94],[-.63,.65],[-.67,-.63]],
+  cleaved: [[-.25,-1],[.61,-.54],[.90,-.01],[.48,.72],[-.21,.88],[-.77,.35],[-.93,-.17]],
+  tabular: [[-.18,-1],[.32,-.87],[.93,.53],[.71,.78],[-.60,.91],[-.92,.44]],
+  crust: [[-.94,.18],[-.70,-.47],[-.09,-.81],[.22,-.52],[.71,-.79],[.95,-.22],[.80,.65],[.08,.88],[-.52,.63]],
+};
+
+const mineralProfiles = {
+  coal: { form: 'lamina', width: 15, height: 4, grains: 13, vein: 7, sheen: .17 },
+  copper: { form: 'nodule', width: 10, height: 8, grains: 12, vein: 3, sheen: .56, oxide: '#5e8a68' },
+  silver: { form: 'flake', width: 12, height: 6, grains: 11, vein: 3.8, sheen: .84 },
+  gold: { form: 'nodule', width: 9, height: 9, grains: 10, vein: 4.4, sheen: .94 },
+  ruby: { form: 'barrel', width: 9, height: 12, grains: 8, vein: 0, sheen: .63 },
+  emerald: { form: 'prism', width: 7, height: 16, grains: 7, vein: 0, sheen: .71 },
+  diamond: { form: 'cleaved', width: 13, height: 14, grains: 6, vein: 0, sheen: 1 },
+  iridium: { form: 'lamina', width: 14, height: 7, grains: 8, vein: 3, sheen: .67 },
+  benitoite: { form: 'tabular', width: 11, height: 13, grains: 7, vein: 0, sheen: .90 },
+  sulfur: { form: 'crust', width: 11, height: 8, grains: 16, vein: 0, sheen: .24 },
+  rhodium: { form: 'flake', width: 15, height: 7, grains: 9, vein: 2, sheen: .95 },
+};
+
 function random(seed) {
   let bits = seed >>> 0;
   return () => {
@@ -37,48 +62,115 @@ function box(g, x, y, w, h, color) {
   g.fillRect(x, y, w, h);
 }
 
-function oreTexture(g, id, seed) {
+function mineralColor(rgb, shade, reflection = 0) {
+  const channel = (shift, light) => Math.round(Math.min(255, ((rgb >>> shift) & 255)*shade + light*reflection));
+  return `rgb(${channel(16, 255)},${channel(8, 226)},${channel(0, 187)})`;
+}
+
+function mineralVein(g, route, width, rgb, rand) {
+  g.lineJoin = 'round';
+  g.lineCap = 'round';
+  line(g,route,'#15141091',width+3);
+  for (let i = 1; i < route.length; i++) {
+    const [x,y] = route[i];
+    const previous = route[i-1];
+    const scale = .31+rand()*.45;
+    line(g,[previous,[x,y]],mineralColor(rgb,.25+rand()*.25),width*scale);
+    if (i % 2 === 0) {
+      const direction = rand() > .5 ? 1 : -1;
+      const branch = [[x,y],[x+5,y+7*direction],[x+10+rand()*5,y+(7+rand()*6)*direction]];
+      line(g,branch,'#211d19bb',width*.66);
+      line(g,branch,mineralColor(rgb,.31+rand()*.22),width*.27);
+    }
+  }
+}
+
+function mineralGrain(g, light, profile, rgb, x, y, width, height, twist, rand) {
+  const cos = Math.cos(twist);
+  const sin = Math.sin(twist);
+  const points = mineralForms[profile.form].map(([u,v]) => {
+    const a = u*width*(.72+rand()*.44);
+    const b = v*height*(.73+rand()*.46);
+    return [x+a*cos-b*sin,y+a*sin+b*cos];
+  });
+  const peak = [x+(rand()-.56)*width*.56,y+(rand()-.69)*height*.52];
+  polygon(g,points.map(([a,b]) => [a+.8,b+1.6]),'#181511a8');
+  polygon(g,points,mineralColor(rgb,.39+rand()*.16));
+
+  for (let i = 0; i < points.length; i++) {
+    const first = points[i];
+    const next = points[(i+1)%points.length];
+    const vertical = ((first[1]+next[1])/2-y)/Math.max(width,height);
+    const shade = .39+rand()*.26+(vertical < -.13 ? .17 : -.09);
+    polygon(g,[first,next,peak],mineralColor(rgb,shade));
+    if (vertical < -.035 && rand() < .72) {
+      const facet = [first,next,peak.map((value,axis) => value*.43+(first[axis]+next[axis])*.285)];
+      light.globalAlpha = profile.sheen*(.18+rand()*.32);
+      polygon(light,facet,mineralColor(rgb,.8,.36));
+      line(light,[first,next],mineralColor(rgb,.54,.48),.50+rand()*.63);
+    }
+  }
+
+  for (let grain = 0; grain < 5; grain++) {
+    const edge = points[Math.floor(rand()*points.length)];
+    const location = peak.map((coordinate,axis) => coordinate+(edge[axis]-coordinate)*rand()*.77);
+    const dust = .42+rand()*1.25;
+    box(g,location[0],location[1],dust,dust,grain % 2 ? '#0d0e0e48' : '#f7d8aa31');
+  }
+}
+
+function oreTexture(g, light, id, seed) {
   const rand = random(seed);
   const ore = ORES[id];
-  const crystal = oreIds.indexOf(id) >= 4;
-  const glow = g.createRadialGradient(48, 47, 1, 48, 47, 38);
-  glow.addColorStop(0, ore.color + '45');
-  glow.addColorStop(1, ore.color + '00');
-  if (id !== 'coal') box(g, 6, 6, 85, 85, glow);
-  line(g, [[5,66], [25,61], [48,47], [65,40], [87,30]], '#161514ad', 5);
-  for (let i = 0; i < 11; i++) {
-    const x = 14 + rand() * 68;
-    const y = 52 - (x - 48) * .48 + (rand() - .5) * 28;
-    const w = 3 + rand() * (crystal ? 10 : 9);
-    const h = 3 + rand() * (crystal ? 17 : 10);
-    const shape = [[x-w,y+3], [x-w*.75,y-h*.45], [x+w*.17,y-h],
-      [x+w*.86,y-h*.31], [x+w,y+2], [x-w*.3,y+h*.5]];
-    polygon(g, shape, '#191713', '#050505aa', 2);
-    g.globalAlpha = .76 + rand() * .24;
-    polygon(g, [shape[0], shape[1], shape[2], [x+.5,y-2], shape[5]], id === 'coal' ? '#504c47' : ore.color);
-    polygon(g, [shape[2], shape[3], shape[4], shape[5], [x+.5,y-2]], crystal ? ore.color + '72' : ore.color + '55');
-    line(g, [shape[1], shape[2], [x+.5,y-2]], id === 'coal' ? '#bcb1a478' : '#fff1cbac', 1.15);
-    g.globalAlpha = 1;
+  const profile = mineralProfiles[id];
+  const rgb = Number.parseInt(ore.color.slice(1),16);
+  const slope = (rand()-.54)*.78;
+  const side = 40+rand()*15;
+  const route = Array.from({length:7},(_,i) => [8+i*12.7,side+(i-3)*slope*8+(rand()-.5)*8]);
+  if (profile.vein) mineralVein(g,route,profile.vein,rgb,rand);
+  const centerX = 43+rand()*9;
+  const centerY = 46+rand()*9;
+  const crystalTilt = (rand()-.5)*1.44;
+  for (let i = 0; i < profile.grains; i++) {
+    const section = Math.floor(rand()*route.length);
+    const onVein = route[section];
+    const larger = i >= profile.grains-2;
+    const scale = larger ? .85+rand()*.25 : .16+rand()*.62;
+    const spread = larger ? .66 : 1;
+    const x = profile.vein ? onVein[0]+(rand()-.5)*11 : centerX+(rand()-rand())*49*spread;
+    const y = profile.vein ? onVein[1]+(rand()-.5)*27*spread : centerY+(rand()-rand())*45*spread;
+    const width = profile.width*scale;
+    const height = profile.height*scale;
+    const twist = (profile.vein ? slope : crystalTilt)+(rand()-.5)*1.17;
+    mineralGrain(g,light,profile,rgb,x,y,width,height,twist,rand);
+    if (profile.oxide && i % 3 === 0) {
+      polygon(g,[[x-width,y+1],[x-width*.44,y-height*.36],[x+1,y+height*.39],[x-width*.37,y+height*.41]],profile.oxide+'ae');
+    }
   }
 }
 
 function createOreAtlas() {
   const surface = document.createElement('canvas');
   surface.width = variants * TILE;
-  surface.height = oreIds.length * TILE;
+  const reflectionRow = oreIds.length * TILE;
+  surface.height = 2 * reflectionRow;
   const g = surface.getContext('2d');
+  const tile = document.createElement('canvas');
+  const reflected = document.createElement('canvas');
+  tile.width = reflected.width = TILE;
+  tile.height = reflected.height = TILE;
+  const mineral = tile.getContext('2d');
+  const light = reflected.getContext('2d');
   for (const [row, id] of oreIds.entries()) {
     for (let col = 0; col < variants; col++) {
-      g.save();
-      g.translate(col * TILE, row * TILE);
-      g.beginPath();
-      g.rect(0, 0, TILE, TILE);
-      g.clip();
-      oreTexture(g,id,(row+1)*21979+col*317);
-      g.restore();
+      mineral.clearRect(0,0,TILE,TILE);
+      light.clearRect(0,0,TILE,TILE);
+      oreTexture(mineral,light,id,(row+1)*21979+col*317);
+      g.drawImage(tile,col*TILE,row*TILE);
+      g.drawImage(reflected,col*TILE,row*TILE+reflectionRow);
     }
   }
-  return { surface,rows:new Map(oreIds.map((id,row) => [id,row])) };
+  return { surface, reflectionRow, variants, size:TILE, rows:new Map(oreIds.map((id,row) => [id,row])) };
 }
 
 function sky(g, width, ground, pos, tile, detail, ridge) {
@@ -263,6 +355,13 @@ function headlight(g,view,scene,px,py,aim,beam) {
     }
   }
   g.restore();
+  return {
+    x: (x-view.x0)/size,
+    y: (y-view.y0)/size,
+    dx: Math.cos(angle),
+    dy: Math.sin(angle),
+    reach: distance/size,
+  };
 }
 
 function fracture(g,view) {
@@ -440,7 +539,8 @@ export function createRenderer(canvas,{ materials,rig,ridge,station:headframe })
     const scene = terrain.draw(view);
     ambientLight(g,view,px,py,aim);
     const rigY = py+size*.16*(1-Math.min(1,visual.y*2));
-    headlight(g,view,scene,px,rigY,aim,beam);
+    const light = headlight(g,view,scene,px,rigY,aim,beam);
+    terrain.reflectDeposits(view,scene,light);
     fracture(g,view);
     if (visual.drilling && time > nextPuff) {
       nextPuff = time+(detail ? .033 : .084);

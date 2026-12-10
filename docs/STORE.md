@@ -18,7 +18,7 @@
 
 **Как играть**
 
-Управляй стрелками либо WASD на клавиатуре. На телефоне и при игре мышью используй экранное управление. Направь бур в породу, чтобы пройти через неё. Поднимись на поверхность, чтобы продать добычу и улучшить технику.
+Отклони джойстик пальцем или мышью либо используй стрелки и WASD. Направь бур в породу, чтобы пройти через неё. Для возврата открой «Подъём», на поверхности выбери «Сдать груз» и улучши технику в мастерской.
 
 ## English
 
@@ -38,7 +38,7 @@ Explore new geological layers, build your mineral collection and earn achievemen
 
 **How to play**
 
-Use the arrow keys or WASD on a keyboard. Use the on-screen controls with touch or mouse. Steer into rock to drill through it. Return to the surface to sell your haul and upgrade the rig.
+Drag the joystick with touch or mouse, or use the arrow keys or WASD. Steer into rock to drill through it. Open Return to climb, then use Sell haul and upgrade your rig at the workshop.
 
 ## Возрастная классификация
 

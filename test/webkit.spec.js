@@ -14,23 +14,32 @@ test('WebKit portrait touch drives the drill, sells ore and restores progress', 
   await expect(page.locator('#depth')).toHaveText('0 м');
   await expect.poll(() => page.locator('#mine').evaluate(canvas => canvas.getBoundingClientRect().width)).toBe(390);
 
-  const down = page.locator('.drive-down');
+  const joystick = page.locator('#drive');
+  const rect = await joystick.boundingBox();
+  expect(rect).toBeTruthy();
+  await page.touchscreen.tap(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.waitForTimeout(475);
+  await expect(page.locator('#depth')).toHaveText('0 м');
+  await expect(page.locator('#base-label')).toHaveText('Мастерская');
   for (let row = 1; row <= 8; row += 1) {
-    await down.tap();
+    await page.touchscreen.tap(rect.x + rect.width / 2, rect.y + rect.height * .85);
     await expect(page.locator('#depth')).toHaveText(`${row * 4} м`);
   }
+  await expect(joystick).not.toHaveAttribute('data-active', /.*/);
+  await expect(page.locator('#base-label')).toHaveText('Подъём');
   await expect(page.locator('#cargo')).not.toHaveAttribute('aria-valuenow', '0');
   await page.locator('#scan').tap();
   await expect(page.locator('#scan')).toHaveAttribute('aria-pressed', 'true');
   await page.locator('#base').tap();
   await page.locator('[data-focus="auto-return"]').tap();
   await expect(page.locator('#depth')).toHaveText('0 м');
+  await expect(page.locator('#base-label')).toHaveText('Сдать груз');
   await page.locator('#base').tap();
   await page.locator('[data-focus="sell"]').tap();
   await expect(page.getByRole('heading', { name: 'Рейс закрыт' })).toBeVisible();
-  await page.getByRole('button', { name: 'Мастерская' }).tap();
+  await page.getByRole('dialog').getByRole('button', { name: 'Мастерская' }).tap();
   await page.locator('[data-focus="drill"]').tap();
-  await expect(page.getByText('Бур · Ур. 2', { exact: true })).toBeVisible();
+  await expect(page.getByText('Бур · Ур. 2/20', { exact: true })).toBeVisible();
 
   const saved = decodeSave(await page.evaluate(key => localStorage.getItem(key), SAVE_KEY));
   expect(saved.upgrades.drill).toBe(2);
