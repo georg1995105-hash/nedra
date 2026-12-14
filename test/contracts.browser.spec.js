@@ -17,7 +17,7 @@ async function enterBoard(page) {
   await expect(page.getByRole('heading',{name:'Контракты',exact:true})).toBeVisible();
 }
 
-async function mobileRun(browser, language, run) {
+async function mobileRun(browser, language, run, seed = 42) {
   const context = await browser.newContext({
     locale:language, viewport:{width:360,height:740}, isMobile:true, hasTouch:true,
   });
@@ -27,7 +27,7 @@ async function mobileRun(browser, language, run) {
     page.on('pageerror',error => errors.push(error.message));
     await page.addInitScript(({key,encoded}) => {
       if (!localStorage.getItem(key)) localStorage.setItem(key,encoded);
-    },{key:SAVE_KEY,encoded:encodeSave(createState(42))});
+    },{key:SAVE_KEY,encoded:encodeSave(createState(seed))});
     await start(page);
     await run(page);
     expect(errors).toEqual([]);
@@ -67,12 +67,110 @@ test('a survey outlasts the first drill prompt and the sale separates awards fro
     const notice = await page.locator('#notice').boundingBox();
     expect(notice.y).toBeGreaterThanOrEqual(brief.y+brief.height);
     await page.locator('#base').tap();
+    await expect(page.locator('.paid-awards')).toContainText('+18 кр.');
+    await expect(page.locator('.sale-lines dd')).toHaveText(['+89 кр.','+28 кр.','159 кр.']);
     await page.locator('[data-focus="sell"]').tap();
+    await expect(page.locator('.paid-awards')).toContainText('+18 кр.');
     await expect(page.locator('.sale-lines dd')).toHaveText(['42 кр.','+89 кр.','+28 кр.','159 кр.']);
     await expect(page.locator('#dialog-content')).toContainText('Бур II доступен за 105 кр.');
     const saved = await readSave(page);
     expect(saved.credits).toBe(159);
     expect(saved.contracts.completed).toBe(1);
+  });
+});
+
+test('first sale preview is a quote, not a transaction, and links to the correct upgrade', async ({browser}) => {
+  await mobileRun(browser,'en-US',async page => {
+    await drillTo(page,0,16);
+    await expect(page.locator('#brief-detail')).toContainText('+28 cr.');
+    await ascend(page);
+    for (const width of [320,360]) {
+      await page.setViewportSize({width,height:width === 320 ? 568 : 740});
+      await page.locator('#base').tap();
+      await expect(page.locator('.sale-lines dd')).toHaveText(['+71 cr.','+28 cr.','123 cr.']);
+      await expect(page.locator('#dialog-content')).toContainText('Affordable after sale');
+      expect((await readSave(page)).credits).toBe(24);
+      if (width === 320) await page.locator('#close').tap();
+    }
+    await page.locator('[data-focus="sell"]').tap();
+    await expect(page.locator('.sale-lines dd')).toHaveText(['24 cr.','+71 cr.','+28 cr.','123 cr.']);
+    await expect(page.locator('[data-focus="suggested-contract"]')).toHaveCount(0);
+    await expect(page.locator('[data-focus="workshop"]')).toHaveText('Workshop → Drill II');
+    await page.locator('[data-focus="workshop"]').tap();
+    const drill = page.locator('[data-focus="drill"]');
+    await expect(drill).toBeFocused();
+    expect((await readSave(page)).credits).toBe(123);
+    await drill.tap();
+    expect((await readSave(page)).credits).toBe(18);
+  },1042);
+});
+
+test('granite leads to an optional sector; holding Up and reloading preserve the paid bonus exactly once', async ({browser}) => {
+  test.setTimeout(100_000);
+  await mobileRun(browser,'ru-RU',async page => {
+    const tap = key => page.locator('[data-focus="'+key+'"]').tap();
+    await drillTo(page,0,16);
+    await ascend(page);
+    await page.locator('#base').tap();
+    await tap('sell');
+    await expect(page.locator('[data-focus="leave"]')).toHaveText('К машине');
+    await tap('workshop');
+    await tap('drill');
+    await page.locator('#close').tap();
+    await drillTo(page,0,72);
+    await page.locator('#base').tap();
+    await tap('auto-return');
+    await expect(page.locator('#base-label')).toHaveText('Остановить');
+    for (const [width,height] of [[360,740],[320,568],[568,320]]) {
+      await page.setViewportSize({width,height});
+      expect(await page.locator('#base-label').evaluate(label=>{
+        const range=document.createRange();
+        range.selectNodeContents(label);
+        const rect=range.getBoundingClientRect();
+        const button=label.parentElement.getBoundingClientRect();
+        return label.textContent==='Остановить' && range.getClientRects().length===1 &&
+          rect.left>=button.left && rect.right<=button.right && button.left>=0 && button.right<=innerWidth;
+      })).toBe(true);
+    }
+    await expect(page.locator('#depth')).toHaveText('0 м');
+    await page.locator('#base').tap();
+    await tap('sell');
+    await expect(page.locator('.paid-awards')).toContainText('+55 кр.');
+    const offer = page.locator('[data-focus="suggested-contract"]');
+    await expect(offer).toHaveCount(1);
+    await expect(page.locator('#dialog-content')).toContainText('+138 кр.');
+    expect((await readSave(page)).contracts?.active ?? null).toBeNull();
+    await offer.tap();
+    const accepted=await readSave(page);
+    expect(accepted.contracts.active).toMatchObject({kind:'sector',reward:138,target:24});
+    await page.setViewportSize({width:360,height:740});
+    for (let step=0; step<10; step++) {
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForTimeout(330);
+    }
+    await drillTo(page,0,24);
+    await expect(page.locator('#brief-title')).toHaveText('Цель достигнута');
+    await page.keyboard.down('ArrowUp');
+    try {
+      await expect(page.locator('#depth')).toHaveText('0 м');
+      await page.waitForTimeout(300);
+      await expect(page.locator('#notice')).toContainText('+138 кр.');
+    } finally { await page.keyboard.up('ArrowUp'); }
+    await page.reload();
+    await page.locator('#start').tap();
+    await page.locator('#base').tap();
+    await expect(page.locator('.paid-awards')).toContainText('+138 кр.');
+    await tap('sell');
+    await expect(page.locator('.paid-awards')).toContainText('+138 кр.');
+    await expect(page.locator('.sale-lines dd')).toHaveText(['390 кр.','+39 кр.','429 кр.']);
+    await tap('leave');
+    await page.reload();
+    await page.locator('#start').tap();
+    await page.locator('#base').tap();
+    await expect(page.locator('.paid-awards')).toHaveCount(0);
+    const sold = await readSave(page);
+    expect(sold.credits).toBe(429);
+    expect(sold.contracts).toMatchObject({completed:1,active:null});
   });
 });
 

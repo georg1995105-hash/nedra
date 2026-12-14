@@ -1,10 +1,10 @@
 import {expeditionSites,nearestSite,researchBonus} from './core/expeditions.js';
-import { ACHIEVEMENTS, createGame, DRILL_CLASS_RANKS, MAX_LEVEL, METERS_PER_TILE, UPGRADES } from './core/game.js?v=1.1.1';
+import { ACHIEVEMENTS, createGame, DRILL_CLASS_RANKS, MAX_LEVEL, METERS_PER_TILE, UPGRADES } from './core/game.js?v=1.1.2';
 import { activeContract, offersFor, acceptContract, cancelContract } from './core/contracts.js';
 import { loadGame, saveGame } from './core/save.js';
 import { BIOMES, biomeAt, HEIGHT, HUB_X, ORES, ROCKS, tileAt, waterAt, WIDTH } from './core/world.js';
 import { createAudio } from './audio.js';
-import { translator } from './locale.js?v=1.1.1';
+import { translator } from './locale.js?v=1.1.2';
 import { createPlatform } from './platform.js';
 import { createRenderer } from './render.js';
 
@@ -78,6 +78,12 @@ let saveElapsed = 0;
 let saleValue = 0;
 let balanceBeforeSale = 0;
 let saleRewards = [];
+// UI labels only: these cannot change the balance, rewards or the v4 save.
+const fieldAwards = [];
+const payoutKey = 'nedra.pendingSurveyLabel';
+let returnAwards = readSurveyLabel();
+let creditedBeforeSale = [];
+let nextOffer = null;
 let breakUnavailable = false;
 let breakAvailableAt = 180;
 let previousHud = '';
@@ -221,6 +227,32 @@ function haptic(duration) {
   } catch {}
 }
 
+// Reload between surfacing and selling: retain only the last survey label for
+// this tab. Ignore mismatched/old labels, including after a backup restore.
+function payoutStamp() {
+  const { seed, sorties, rescues, soldTotal, earned, contracts } = game.state;
+  return [seed,sorties,rescues,soldTotal,earned,contracts?.completed].join(':');
+}
+
+function readSurveyLabel() {
+  if (!game.onSurface || loaded.source !== 'primary') return [];
+  try {
+    const label = JSON.parse(sessionStorage.getItem(payoutKey));
+    if (label?.stamp === payoutStamp() && Number.isSafeInteger(label.reward) &&
+        label.reward > 0 && label.reward <= game.state.earned) {
+      return [{type:'contractCompleted',kind:'survey',reward:label.reward}];
+    }
+  } catch { /* A blocked session store does not affect the save or gameplay. */ }
+  return [];
+}
+
+function rememberSurveyLabel(reward) {
+  try {
+    if (reward) sessionStorage.setItem(payoutKey,JSON.stringify({stamp:payoutStamp(),reward}));
+    else sessionStorage.removeItem(payoutKey);
+  } catch { /* Keep the in-memory receipt if session storage is disabled. */ }
+}
+
 function consumeEvents() {
   const events = game.drainEvents();
   for (const event of events) {
@@ -233,6 +265,9 @@ function consumeEvents() {
         audio.cue(event.type);
         break;
       case 'blocked': {
+        // Holding Up one frame past the surface must not erase the payout.
+        if (event.reason === 'edge' && game.onSurface &&
+            noticeText?.key === 'contractCompleted' && performance.now() < noticeUntil) break;
         const messages = { drill: 'needDrill', cargo: 'full', energy: 'noEnergy', hull: 'noHull', edge: 'edge' };
         if (event.reason !== 'cargo' || !compactControls.matches) {
           toast(messages[event.reason] ?? 'edge', { level: event.required });
@@ -240,18 +275,34 @@ function consumeEvents() {
         audio.cue('blocked');
         break;
       }
-      case 'surface': toast('surfaced'); audio.cue('surface'); flush(); break;
-      case 'rescue': toast(event.compensation ? 'rescuedWithSalvage' : 'rescued', {
-        value: event.lost, credits: formatter.format(event.compensation),
-      }); flush(); break;
-      case 'achievement': toast('unlocked', { name: nameOf(ACHIEVEMENTS[event.id]), value: event.reward }); audio.cue('achievement'); break;
+      case 'surface':
+        returnAwards = fieldAwards.splice(0);
+        rememberSurveyLabel(null);
+        toast('surfaced'); audio.cue('surface'); flush(); break;
+      case 'rescue':
+        returnAwards = fieldAwards.splice(0);
+        rememberSurveyLabel(null);
+        toast(event.compensation ? 'rescuedWithSalvage' : 'rescued', {
+          value: event.lost, credits: formatter.format(event.compensation),
+        }); flush(); break;
+      case 'achievement':
+        if (!game.onSurface) fieldAwards.push(event);
+        toast('unlocked', { name: nameOf(ACHIEVEMENTS[event.id]), value: event.reward }); audio.cue('achievement'); break;
       case 'water': audio.cue('water'); break;
       case 'dig': renderer?.burst(event,game.visual); audio.cue(event.type); break;
       case 'siteFound': toast('siteFound',{name:nameOf(event.site)}); audio.cue('achievement'); flush(); break;
-      case 'siteDelivered': toast('siteDelivered',{name:nameOf(event.site),value:formatter.format(event.site.reward)}); audio.cue('achievement'); flush(); break;
+      case 'siteDelivered':
+        returnAwards.push({ type:event.type, site:event.site, reward:event.site.reward });
+        if (noticeText?.key !== 'contractCompleted') toast('siteDelivered',{name:nameOf(event.site),value:formatter.format(event.site.reward)});
+        audio.cue('achievement'); flush(); break;
       case 'contractAccepted': toast('contractAccepted'); flush(); break;
       case 'contractCancelled': toast('contractCancelled'); flush(); break;
-      case 'contractCompleted': toast('contractCompleted',{value:formatter.format(event.reward)}); audio.cue('achievement'); flush(); break;
+      case 'contractCompleted':
+        if (event.kind === 'survey' || event.kind === 'sector') {
+          returnAwards.push(event);
+          rememberSurveyLabel(event.reward);
+        }
+        toast('contractCompleted',{value:formatter.format(event.reward)}); audio.cue('achievement'); flush(); break;
       case 'upgrade': case 'sale': audio.cue(event.type); break;
     }
   }
@@ -301,7 +352,7 @@ function currentTask() {
     const cost = game.upgradeQuote('drill').cost;
     const saleBonus = state.achievements.firstSale ? 0 : ACHIEVEMENTS.firstSale.reward;
     const shortfall = Math.max(0,cost-state.credits-game.sellValue-saleBonus);
-    if (game.cargoCount && !shortfall) return ['sellTask','sellHelp'];
+    if (game.cargoCount && !shortfall) return ['sellTask',saleBonus ? 'firstSaleHelp' : 'sellHelp',{bonus:saleBonus}];
     if (game.onSurface && state.credits >= cost) return ['drillTask','drillHelp'];
     return shortfall ? ['collectTask','collectHelp',{ value: formatter.format(shortfall) }] : ['sellTask','sellHelp'];
   }
@@ -527,6 +578,12 @@ function sell(multiplier) {
   // Use credits actually awarded by the game. A survey paid on return is
   // already in the balance and must not be added to the sale a second time.
   saleRewards = consumeEvents().filter(event => event.type === 'achievement' || event.type === 'contractCompleted');
+  creditedBeforeSale = returnAwards.splice(0);
+  rememberSurveyLabel(null);
+  // Generate at most one suggestion per receipt, never in the HUD/animation loop.
+  const {state} = game;
+  nextOffer = state.upgrades.drill >= 2 && state.depthRecord >= 72 && !activeContract(state)
+    ? offersFor(game).find(offer => offer.kind === 'sector') : null;
   flush();
   updateHud();
   setModal('sale');
@@ -548,18 +605,33 @@ async function showBreak() {
   }
 }
 
-function saleReceipt() {
+function awardName(event) {
+  if (event.type === 'achievement') return nameOf(ACHIEVEMENTS[event.id]);
+  if (event.type === 'siteDelivered') return nameOf(event.site);
+  return t(event.kind === 'survey' || event.kind === 'sector' ? 'surveyBonus' : 'orderBonus');
+}
+
+function showPaidAwards(awards) {
+  if (!awards.length) return;
+  const items = awards.map(event => t('paidItem',{name:awardName(event),value:formatter.format(event.reward)}));
+  content.append(el('p',t('alreadyPaid',{items:items.join(' · ')}),'paid-awards'));
+}
+
+function saleLines(value, rewards, balance, preview = false) {
   const lines = el('dl',null,'sale-lines');
   const entry = (label,value,plus = true) => {
     lines.append(el('dt',label),el('dd',t('creditAmount',{value:(plus ? '+' : '')+formatter.format(value)})));
   };
-  entry(t('beforeSale'),balanceBeforeSale,false);
-  entry(t('oreSale'),saleValue);
-  for (const event of saleRewards) {
-    entry(event.type === 'achievement' ? nameOf(ACHIEVEMENTS[event.id]) : t('orderBonus'),event.reward);
-  }
-  entry(t('balance'),game.state.credits,false);
+  if (!preview) entry(t('beforeSale'),balanceBeforeSale,false);
+  entry(t('oreSale'),value);
+  for (const event of rewards) entry(awardName(event),event.reward);
+  entry(t(preview ? 'afterSale' : 'balance'),balance,false);
   content.append(lines);
+}
+
+function saleReceipt() {
+  showPaidAwards(creditedBeforeSale);
+  saleLines(saleValue,saleRewards,game.state.credits);
   const drill = game.upgradeQuote('drill');
   if (drill.level === 1) {
     content.append(el('p',t(drill.available ? 'drillReady' : 'drillShort',{
@@ -604,8 +676,15 @@ function contractDetails(contract) {
     contract.kind === 'ore' ? 'contractOreGoal' : 'contractHaulGoal',args);
 }
 
-function contractSummary() {
+function contractSummary(offer) {
   const active = activeContract(game.state);
+  if (!active && offer) {
+    addRow(t('optionalContract',{value:formatter.format(offer.reward)}),contractDetails(offer),
+      button(t('contractTake'),() => {
+        if (acceptContract(game,offer.kind)) { consumeEvents(); setModal(null); }
+      },'secondary',false,'suggested-contract'));
+    return;
+  }
   const title = active ? contractDetails(active) : t('contractNone');
   const progress = active ? t('contractProgress',{progress:formatter.format(active.progress),target:formatter.format(active.target)}) : '';
   addRow(t('contracts'),[title,progress].filter(Boolean).join(' · '),
@@ -644,7 +723,7 @@ function renderDialog(moveFocus = false) {
     content.append(el('p',t('video')));
     return;
   }
-  if (noticeText && !(modal === 'sale' && noticeText.key === 'contractCompleted') &&
+  if (noticeText && !(['base','sale'].includes(modal) && noticeText.key === 'contractCompleted') &&
       ['rewarded','rewardUnavailable','saveError','contractAccepted','contractCancelled','contractCompleted'].includes(noticeText.key) &&
       performance.now() < noticeUntil) {
     const feedback = el('p',t(noticeText.key,noticeText.fields),'dialog-feedback');
@@ -653,7 +732,10 @@ function renderDialog(moveFocus = false) {
   }
   if (modal === 'base') {
     content.append(el('p',t('workshopBalance',{value:formatter.format(game.state.credits)}),'workshop-balance'));
-    content.append(el('p',t('depotHelp')));
+    showPaidAwards(returnAwards);
+    let projectedBalance;
+    const preview = game.cargoCount && !game.state.achievements.firstSale;
+    if (!preview) content.append(el('p',t('depotHelp')));
     const manifest = el('div',null,'cargo-list');
     for (const [id, units] of Object.entries(game.state.cargo)) {
       const item = el('span');
@@ -664,7 +746,15 @@ function renderDialog(moveFocus = false) {
     }
     if (game.cargoCount) {
       content.append(manifest);
-      const sale = button(t('sell',{ value: formatter.format(game.sellValue) }),() => sell(1),'primary',false,'sell');
+      if (preview) {
+        // Reuse the real sale on an isolated JSON snapshot. Includes one-time
+        // achievements and eligible delivery bonuses, not just ore revenue.
+        const quote = createGame(JSON.parse(JSON.stringify(game.state)));
+        const value = quote.sell();
+        projectedBalance = quote.state.credits;
+        saleLines(value,quote.drainEvents().filter(event => event.type !== 'sale'),projectedBalance,true);
+      }
+      const sale = button(preview ? t('sellOre') : t('sell',{ value: formatter.format(game.sellValue) }),() => sell(1),'primary',false,'sell');
       actionRow(sale,...(platform?.canReward() ? [button(t('double'),() => void reward('sell'),'secondary',false,'double')] : []));
     } else content.append(el('p',t('empty')));
     contractSummary();
@@ -684,12 +774,15 @@ function renderDialog(moveFocus = false) {
       if (quote.requiredDepth > game.state.depthRecord) {
         unlock = t('unlockDepth',{ depth:formatter.format(quote.requiredDepth) });
       } else if (quote.cost > game.state.credits) {
-        unlock = t('needCredits',{ value:formatter.format(quote.cost-game.state.credits) });
+        if (preview && quote.cost <= projectedBalance) unlock = t('availableAfterSale');
+        else unlock = t(preview ? 'shortAfterSale' : 'needCredits',{
+          value:formatter.format(quote.cost-(projectedBalance ?? game.state.credits)),
+        });
       }
       addRow(label,[help,unlock].filter(Boolean).join(' · '),
         button(quote.cost === null ? t('maximum') : `${t('improve')} · ${formatter.format(quote.cost)}`,() => {
           game.buy(id); consumeEvents(); updateHud(); flush(); renderDialog();
-        },'secondary',!quote.available,id));
+        },id === 'drill' && quote.level === 1 && quote.available ? 'primary' : 'secondary',!quote.available,id));
     }
     expeditionSummary();
   }
@@ -718,8 +811,17 @@ function renderDialog(moveFocus = false) {
   }
   if (modal === 'sale') {
     saleReceipt();
-    contractSummary();
-    actionRow(button(t('workshop'),() => setModal('base'),'primary'),button(t('leave'),() => setModal(null)));
+    const drill = game.upgradeQuote('drill');
+    const firstUpgrade = drill.level === 1 && drill.available;
+    if (!firstUpgrade) contractSummary(nextOffer);
+    const workshop = button(t(firstUpgrade ? 'drillWorkshop' : 'workshop'),() => {
+      setModal('base');
+      if (firstUpgrade) content.querySelector('[data-focus="drill"]').focus();
+    },'primary',false,'workshop');
+    const actions = [workshop,button(t('leave'),() => setModal(null),'secondary',false,'leave')];
+    if (nextOffer) actions.push(button(t('contracts'),() => setModal('contracts'),'secondary',false,'contracts'));
+    actionRow(...actions);
+    if (firstUpgrade) contractSummary();
   }
   if (modal === 'contracts') {
     const active = activeContract(game.state);
