@@ -15,7 +15,7 @@ export const UPGRADES = Object.freeze({
 });
 
 export const ACHIEVEMENTS = Object.freeze({
-  firstSale: { name: 'Первый контракт', en: 'First Contract', reward: 28 },
+  firstSale: { name: 'Первая продажа', en: 'First Sale', reward: 28 },
   fullHold: { name: 'Полный ковш', en: 'Full Hopper', reward: 35 },
   depth72: { name: 'За гранитным порогом', en: 'Beyond Granite', reward: 55 },
   depth176: { name: 'Базальтовые залы', en: 'Basalt Halls', reward: 120 },

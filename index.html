@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#141718">
   <title>НЕДРА · NEDRA</title>
   <link rel="icon" href="./assets/emblem.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./src/style.css">
+  <link rel="stylesheet" href="./src/style.css?v=1.1.1">
 </head>
 <body>
   <main id="app">
@@ -18,7 +18,7 @@
         <p class="tagline" data-t="tagline">Спустись ниже. Привези то, ради чего стоило рисковать.</p>
         <button type="button" class="primary start" id="start" data-t="start">Начать экспедицию</button>
       </div>
-      <footer class="title-footer"><span data-t="titleFoot">ДОБЫЧА · РАЗВЕДКА · ЭКСПЕДИЦИЯ</span><span>v1.1.0</span></footer>
+      <footer class="title-footer"><span data-t="titleFoot">ДОБЫЧА · РАЗВЕДКА · ЭКСПЕДИЦИЯ</span><span>v1.1.1</span></footer>
     </section>
     <section id="field" class="field" aria-label="НЕДРА" hidden>
       <canvas id="mine" aria-hidden="true"></canvas>
@@ -31,14 +31,16 @@
         <div class="telemetry-metric wallet"><span class="metric-name" data-t="credits">Кредиты</span><strong id="credits">0</strong></div>
       </header>
       <div class="region"><b></b><span id="region"></span><span id="water-status" hidden></span></div>
-      <aside class="notice" id="notice" role="status" hidden></aside>
       <div class="scan-legend" id="scan-legend" hidden></div>
       <div class="biome-scale" aria-hidden="true"><div class="scale-line"></div><i id="scale-position"></i><span>0</span><span id="max-depth"></span></div>
-      <div id="brief" class="field-brief">
-        <span class="eyebrow" id="brief-label"></span>
-        <strong id="brief-title"></strong>
-        <p id="brief-scan" hidden></p>
-        <p id="brief-detail"></p>
+      <div class="field-guidance">
+        <div id="brief" class="field-brief">
+          <span class="eyebrow" id="brief-label"></span>
+          <strong id="brief-title"></strong>
+          <p id="brief-scan" hidden></p>
+          <p id="brief-detail"></p>
+        </div>
+        <aside class="notice" id="notice" role="status" hidden></aside>
       </div>
       <nav class="field-tools" data-label="equipment">
         <button type="button" id="base" class="tool-button base-action"><span id="base-label">Мастерская</span><span class="tool-arrow" aria-hidden="true">›</span></button>
@@ -63,6 +65,6 @@
       </div>
     </section>
   </main>
-  <script type="module" src="./src/main.js"></script>
+  <script type="module" src="./src/main.js?v=1.1.1"></script>
 </body>
 </html>

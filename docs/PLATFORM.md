@@ -10,7 +10,7 @@
    ```sh
    npm ci
    npm run build -- --platform=gamepush --project-id=PROJECT_ID --public-token=PUBLIC_TOKEN --test-mode
-   (cd dist && zip -q -r ../nedra-gamepush-1.0.0.zip .)
+   (cd dist && zip -q -r ../nedra-gamepush-1.1.1.zip .)
    ```
 
    Для передачи настроенной коммерческой сборки используется та же команда без `--test-mode`. По умолчанию `npm run build` создаёт автономный пакет без SDK.

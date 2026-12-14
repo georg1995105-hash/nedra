@@ -221,6 +221,12 @@ test('desktop expedition, pause, recovery and landscape gameplay captures', asyn
     delete document.hidden;
     document.dispatchEvent(new Event('visibilitychange'));
   });
+  await expect(page.getByRole('heading', { name: 'Рейс на паузе' })).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(425);
+  expect(await readDepth(page)).toBe(hiddenDepth);
+  await page.getByRole('button',{name:'Продолжить',exact:true}).click();
+  await expect(page.locator('#dialog')).toBeHidden();
   await expect(page.locator('#field')).toBeVisible();
 
   await sellAndUpgrade(page);

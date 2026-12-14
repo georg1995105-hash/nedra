@@ -101,6 +101,19 @@ test('test configuration refuses ads outside the official sandbox', async (t) =>
   assert.deepEqual(calls, ['ready'])
 })
 
+test('unsupported fullscreen breaks settle without leaving gameplay paused', async (t) => {
+  const { ads } = setupSdk(t)
+  const pauses = []
+  const platform = await createPlatform(config, { setAdActive: value => pauses.push(value) })
+  await platform.ready()
+  delete ads.showFullscreen
+  assert.equal(await platform.interstitial(), false)
+  ads.showFullscreen = async () => { throw new Error('unsupported') }
+  assert.equal(await platform.interstitial(), false)
+  assert.deepEqual(pauses, [true, false, true, false])
+  assert.equal(platform.canReward(), true)
+})
+
 test('ad attempts pause gameplay without overriding a concurrent SDK pause', async (t) => {
   const { ads, sdk, calls, document } = setupSdk(t, { isDev: true })
   const adPauses = []

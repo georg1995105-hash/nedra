@@ -1,10 +1,10 @@
 import {expeditionSites,nearestSite,researchBonus} from './core/expeditions.js';
-import { ACHIEVEMENTS, createGame, DRILL_CLASS_RANKS, MAX_LEVEL, METERS_PER_TILE, UPGRADES } from './core/game.js';
+import { ACHIEVEMENTS, createGame, DRILL_CLASS_RANKS, MAX_LEVEL, METERS_PER_TILE, UPGRADES } from './core/game.js?v=1.1.1';
 import { activeContract, offersFor, acceptContract, cancelContract } from './core/contracts.js';
 import { loadGame, saveGame } from './core/save.js';
 import { BIOMES, biomeAt, HEIGHT, HUB_X, ORES, ROCKS, tileAt, waterAt, WIDTH } from './core/world.js';
 import { createAudio } from './audio.js';
-import { translator } from './locale.js';
+import { translator } from './locale.js?v=1.1.1';
 import { createPlatform } from './platform.js';
 import { createRenderer } from './render.js';
 
@@ -76,6 +76,9 @@ let noticeText;
 let saveDirty = loaded.source === 'new' || loaded.recovered;
 let saveElapsed = 0;
 let saleValue = 0;
+let balanceBeforeSale = 0;
+let saleRewards = [];
+let breakUnavailable = false;
 let breakAvailableAt = 180;
 let previousHud = '';
 let saleCount = 0;
@@ -219,7 +222,8 @@ function haptic(duration) {
 }
 
 function consumeEvents() {
-  for (const event of game.drainEvents()) {
+  const events = game.drainEvents();
+  for (const event of events) {
     if (event.type !== 'blocked') saveDirty = true;
     switch (event.type) {
       case 'mine':
@@ -251,6 +255,35 @@ function consumeEvents() {
       case 'upgrade': case 'sale': audio.cue(event.type); break;
     }
   }
+  return events;
+}
+
+function sectorOffset(state, contract) {
+  const dx = contract.column < HUB_X ? Math.min(0,contract.column-state.x) : Math.max(0,contract.column-state.x);
+  const dy = Math.max(0,contract.target/METERS_PER_TILE-state.y);
+  return {dx,dy};
+}
+
+function contractTask(contract) {
+  const {state} = game;
+  const {kind, target, progress, reward} = contract;
+  const fields = {target:formatter.format(target),value:formatter.format(reward)};
+  if (kind === 'survey' || kind === 'sector') {
+    if (progress >= target) return ['surveyReady','surveyReturn',fields];
+    if (kind === 'survey') {
+      return ['surveyTask','surveyHelp',{...fields,progress:formatter.format(progress)}];
+    }
+    const {dx,dy} = sectorOffset(state,contract);
+    const route = [dx && (dx<0?'← ':'→ ')+formatter.format(Math.abs(dx)*METERS_PER_TILE)+' '+t('meter'),
+      dy && '↓ '+formatter.format(dy*METERS_PER_TILE)+' '+t('meter')].filter(Boolean).join(' · ');
+    return ['sectorTask','surveyHelp',{...fields,route}];
+  }
+  const inCargo = kind === 'ore' ? (state.cargo[contract.ore] ?? 0) : game.cargoCount;
+  if (progress + inCargo >= target) return ['deliveryReady','deliveryReturn',fields];
+  return ['deliveryTask','deliveryHelp',{
+    ...fields, name:kind === 'ore' ? nameOf(ORES[contract.ore]) : t('shipment'),
+    total:progress+inCargo, progress, inCargo,
+  }];
 }
 
 function currentTask() {
@@ -258,6 +291,10 @@ function currentTask() {
   if (game.returning) return ['ascending', 'ascendingHelp'];
   if (game.onSurface && game.cargoCount) return ['deliverTask','deliverHelp'];
   if (!game.onSurface && (game.cargoCount >= stats.capacity || state.energy <= game.returnCost + stats.energy * .14 || state.hull < 4)) return ['returnTask', 'returnHelp'];
+  // An early return resets survey progress. Don't suggest selling for a drill
+  // until the chosen objective is met, unless the rig needs to turn back.
+  const contract = activeContract(state);
+  if (contract) return contractTask(contract);
   const firstControls = compactControls.matches ? 'firstHelpTouch' : 'firstHelp';
   if (!state.soldTotal && !game.cargoCount) return ['firstTask',firstControls];
   if (stats.drill < 2) {
@@ -319,8 +356,7 @@ function surveyMessage() {
     if (contractMatch) message += ' · '+t('contractRequestedOre');
   }
   if (contract?.kind === 'sector' && contract.progress < contract.target) {
-    const dx = contract.column < HUB_X ? Math.min(0,contract.column-state.x) : Math.max(0,contract.column-state.x);
-    const dy = Math.max(0,contract.target/METERS_PER_TILE-state.y);
+    const {dx,dy} = sectorOffset(state,contract);
     const bearing = ['→','↘','↓','↙','←','↖','↑','↗'];
     const index = (Math.round(Math.atan2(dy,dx)*4/Math.PI)+8)%8;
     message += ' · '+t('contractBearing',{arrow:bearing[index],distance:Math.ceil(Math.hypot(dx,dy)*METERS_PER_TILE)});
@@ -338,11 +374,13 @@ function surveyMessage() {
 
 function updateHud() {
   const { state, stats } = game;
+  const contract = activeContract(state);
   const scanActive = gameTime < scanUntil;
   const inWater = waterAt(state,state.x,state.y);
   const displayed = [state.y,inWater,Math.ceil(state.energy),Math.ceil(state.hull),game.cargoCount,state.credits,
     state.depthRecord,state.soldTotal,state.upgrades.drill,game.returning,game.onSurface,
-    scanActive,scanActive ? state.x : null,compactControls.matches,quality,language];
+    scanActive,scanActive || contract?.kind === 'sector' ? state.x : null,
+    contract?.kind,contract?.progress,state.contracts?.serial,compactControls.matches,quality,language];
   const signature = displayed.join('|');
   if (signature === previousHud) return;
   previousHud = signature;
@@ -369,7 +407,7 @@ function updateHud() {
   $('scan').setAttribute('aria-pressed', String(scanActive));
   $('scan-legend').hidden = !scanActive;
   const [title, help, detail] = currentTask();
-  $('brief-scan').hidden = !scanActive || ['returnTask','deliverTask','ascending','sellTask'].includes(title);
+  $('brief-scan').hidden = !scanActive || ['returnTask','deliverTask','ascending','sellTask','surveyReady','deliveryReady'].includes(title);
   if (scanActive) {
     const hint = surveyMessage();
     $('scan-legend').textContent = hint;
@@ -481,10 +519,14 @@ function openBase() {
 }
 
 function sell(multiplier) {
+  balanceBeforeSale = game.state.credits;
   saleValue = game.sell(multiplier);
   if (!saleValue) return;
   saleCount += 1;
-  consumeEvents();
+  breakUnavailable = false;
+  // Use credits actually awarded by the game. A survey paid on return is
+  // already in the balance and must not be added to the sale a second time.
+  saleRewards = consumeEvents().filter(event => event.type === 'achievement' || event.type === 'contractCompleted');
   flush();
   updateHud();
   setModal('sale');
@@ -492,7 +534,42 @@ function sell(multiplier) {
   if (multiplier === 1 && saleCount >= 3 && gameTime >= breakAvailableAt && platform?.canInterstitial()) {
     saleCount = 0;
     breakAvailableAt = gameTime + 180;
-    void platform.interstitial();
+    void showBreak();
+  }
+}
+
+async function showBreak() {
+  let shown = false;
+  try { shown = await platform.interstitial(); }
+  catch { /* An unsupported ad provider must not interrupt a settled sale. */ }
+  if (!shown && modal === 'sale') {
+    breakUnavailable = true;
+    renderDialog();
+  }
+}
+
+function saleReceipt() {
+  const lines = el('dl',null,'sale-lines');
+  const entry = (label,value,plus = true) => {
+    lines.append(el('dt',label),el('dd',t('creditAmount',{value:(plus ? '+' : '')+formatter.format(value)})));
+  };
+  entry(t('beforeSale'),balanceBeforeSale,false);
+  entry(t('oreSale'),saleValue);
+  for (const event of saleRewards) {
+    entry(event.type === 'achievement' ? nameOf(ACHIEVEMENTS[event.id]) : t('orderBonus'),event.reward);
+  }
+  entry(t('balance'),game.state.credits,false);
+  content.append(lines);
+  const drill = game.upgradeQuote('drill');
+  if (drill.level === 1) {
+    content.append(el('p',t(drill.available ? 'drillReady' : 'drillShort',{
+      value:formatter.format(drill.available ? drill.cost : drill.cost-game.state.credits),
+    })));
+  }
+  if (breakUnavailable) {
+    const notice = el('p',t('breakUnavailable'),'dialog-feedback');
+    notice.setAttribute('role','status');
+    content.append(notice);
   }
 }
 
@@ -567,7 +644,8 @@ function renderDialog(moveFocus = false) {
     content.append(el('p',t('video')));
     return;
   }
-  if (noticeText && ['rewarded','rewardUnavailable','saveError','contractAccepted','contractCancelled','contractCompleted'].includes(noticeText.key) &&
+  if (noticeText && !(modal === 'sale' && noticeText.key === 'contractCompleted') &&
+      ['rewarded','rewardUnavailable','saveError','contractAccepted','contractCancelled','contractCompleted'].includes(noticeText.key) &&
       performance.now() < noticeUntil) {
     const feedback = el('p',t(noticeText.key,noticeText.fields),'dialog-feedback');
     feedback.setAttribute('role','status');
@@ -639,7 +717,7 @@ function renderDialog(moveFocus = false) {
     },'primary',false,'rescue-now'), button(t('cancel'),() => setModal('aid')));
   }
   if (modal === 'sale') {
-    content.append(el('p',t('saleText',{ value: formatter.format(saleValue) })));
+    saleReceipt();
     contractSummary();
     actionRow(button(t('workshop'),() => setModal('base'),'primary'),button(t('leave'),() => setModal(null)));
   }
@@ -802,7 +880,13 @@ window.addEventListener('resize',() => {
 });
 window.addEventListener('blur',clearControls);
 window.addEventListener('pagehide',flush);
-document.addEventListener('visibilitychange',syncActivity);
+document.addEventListener('visibilitychange',() => {
+  // Coming back to a live drill (including auto-climb) needs an explicit
+  // resume. Existing station dialogs, ad playback and SDK pauses own their
+  // own lifecycle; visibility alone must not dismiss them.
+  if (document.hidden && isInField && !modal && !adActive) setModal('pause',$('pause'));
+  else syncActivity();
+});
 window.addEventListener('keydown', event => {
   if (!isInField || sdkPaused || adActive || event.altKey || event.ctrlKey || event.metaKey) return;
   if (modal && event.key === 'Tab') {
